@@ -1,127 +1,127 @@
 # Auto Typer by Cirwilius
 
-🆓 **100% GRATUITO E ILIMITADO** - Sin restricciones, sin límites, sin pagos.
+🆓 **100% FREE & UNLIMITED** - No restrictions, no limits, no payments.
 
-Una herramienta de auto-escritura (auto typer) completa escrita en Python con interfaz gráfica moderna, completamente libre y de código abierto.
+A complete auto-typing tool written in Python with a modern GUI, completely free and open source.
 
-## ✨ Características Principales
+## ✨ Key Features
 
-### 🎯 Funcionalidad Core
-- **Múltiples métodos de escritura:**
-  - **SendKeys** - Simula pulsaciones reales de teclas (más natural, detectable como entrada humana)
-  - **Ctrl+V** - Copia al portapapeles y pega (más rápido para textos largos)
-- **Configuración por entrada:** Cada texto puede tener su propio delay, variación aleatoria y repeticiones
-- **Repeticiones globales:** Ejecuta el ciclo completo N veces (0 = infinito)
-- **Variación aleatoria:** Añade humanidad al typing con delays aleatorios
+### 🎯 Core Functionality
+- **Multiple typing methods:**
+  - **SendKeys** - Simulates real keystrokes (more natural, detectable as human input)
+  - **Ctrl+V** - Copy to clipboard and paste (faster for long texts)
+- **Per-entry configuration:** Each text can have its own delay, random variation, and repetitions
+- **Global repetitions:** Run the full cycle N times (0 = infinite)
+- **Random variation:** Adds human-like typing with random delays
 
-### 🔍 OCR y Lectura de Pantalla
-- **OCR Integrado** - Extrae texto de imágenes y pantalla (Tesseract/Windows OCR)
-- **Lector de pantalla** - Captura y lee texto de cualquier ventana
-- **Detección de texto en imágenes** - Convierte capturas a texto editable
+### 🔍 OCR & Screen Reader
+- **Integrated OCR** - Extract text from images and screen (Tesseract/Windows OCR)
+- **Screen reader** - Capture and read text from any window
+- **Image text detection** - Convert screenshots to editable text
 
-### 🖱️ Contador de Clics del Mouse
-- **Registro de clics** - Cuenta clics izquierdos, derechos y centrales
-- **Estadísticas en tiempo real** - Clics por minuto, totales, por sesión
-- **Exportar datos** - Guarda estadísticas en CSV/JSON
-- **Hotkeys para control** - Iniciar/pausar/reiniciar contador
+### 🖱️ Mouse Click Counter
+- **Click tracking** - Counts left, right, and middle clicks
+- **Real-time statistics** - Clicks per minute, totals, per session
+- **Export data** - Save statistics to CSV/JSON
+- **Hotkeys for control** - Start/pause/reset counter
 
-### ⌨️ Atajos de Texto (Text Shortcuts)
-- **Expansión de abreviaturas** - Escribe "addr" → se expande a tu dirección completa
-- **Plantillas dinámicas** - Variables de fecha, hora, portapapeles, contadores
-- **Activación por hotkey o delimitador** - Espacio, Tab, Enter, o combinación personalizada
-- **Importar/Exportar** - Comparte tus shortcuts en JSON
+### ⌨️ Text Shortcuts (Text Expander)
+- **Abbreviation expansion** - Type "addr" → expands to your full address
+- **Dynamic templates** - Date, time, clipboard, counter variables
+- **Trigger on hotkey or delimiter** - Space, Tab, Enter, or custom combination
+- **Import/Export** - Share your shortcuts in JSON
 
-### ⌨️ Teclas de Acceso Rápido (Hotkeys)
-- **F9** - Iniciar / Detener auto-typing
-- **F10** - Pausar / Reanudar auto-typing
-- **F11** - Iniciar / Detener contador de clics
-- **F12** - Activar / Desactivar text shortcuts
-- Totalmente personalizables desde la configuración
+### ⌨️ Global Hotkeys
+- **F9** - Start / Stop auto-typing
+- **F10** - Pause / Resume auto-typing
+- **F11** - Start / Stop click counter
+- **F12** - Enable / Disable text shortcuts
+- Fully customizable from settings
 
-### 💾 Gestión de Perfiles
-- **Guardar/Cargar configuración** (JSON)
-- **Importar/Exportar entradas** (JSON o TXT)
-- **Entradas desde archivo de texto** (una línea = una entrada)
-- **Perfiles completos** - Auto-typing + OCR + Clics + Shortcuts en un archivo
+### 💾 Profile Management
+- **Save/Load configuration** (JSON)
+- **Import/Export entries** (JSON or TXT)
+- **Entries from text file** (one line = one entry)
+- **Complete profiles** - Auto-typing + OCR + Mouse + Shortcuts in one file
 
-### 🖥️ Interfaz y Usabilidad
-- Interfaz moderna con pestañas (Auto Typer, OCR, Mouse Counter, Shortcuts, Configuración, Acerca de)
-- Lista de entradas con vista previa, edición, reordenamiento
-- Menú contextual (click derecho)
-- Barra de progreso y estado en tiempo real
-- **Minimizar a bandeja del sistema** (system tray)
-- Inicio minimizado opcional
+### 🖥️ Interface & Usability
+- Modern tabbed interface (Auto Typer, OCR, Mouse Counter, Shortcuts, Settings, About)
+- Entry list with preview, editing, reordering
+- Context menu (right-click)
+- Real-time progress bar and status
+- **Minimize to system tray**
+- Optional minimized start
 
-### ⚙️ Configuración Avanzada
-- Delay antes de iniciar (para cambiar de ventana)
-- Idioma del teclado
-- Opciones de inicio automático
-- Guardado automático de última sesión
+### ⚙️ Advanced Configuration
+- Delay before start (to switch windows)
+- Keyboard language
+- Auto-start options
+- Auto-save last session
 
-## 📋 Requisitos
+## 📋 Requirements
 
 - **Python 3.8+**
-- Windows 10/11 (para hotkeys globales y bandeja del sistema)
+- Windows 10/11 (for global hotkeys and system tray)
 
-## 🚀 Instalación Rápida
+## 🚀 Quick Start
 
 ```bash
-# 1. Clona o descarga los archivos
-# 2. Instala dependencias
+# 1. Clone or download the files
+# 2. Install dependencies
 pip install -r requirements.txt
 
-# 3. Ejecuta
+# 3. Run
 python auto_typer.py
 ```
 
-O simplemente ejecuta `run_auto_typer.bat` o `Run-AutoTyper.ps1` (instalan dependencias automáticamente).
+Or simply run `run_auto_typer.bat` or `Run-AutoTyper.ps1` (auto-installs dependencies).
 
-## 📦 Dependencias
+## 📦 Dependencies
 
-| Librería | Uso |
-|----------|-----|
-| `pynput` | Control de teclado/mouse a bajo nivel |
-| `keyboard` | Hotkeys globales del sistema |
-| `pyperclip` | Acceso al portapapeles |
-| `pystray` | Icono en bandeja del sistema |
-| `pillow` | Generación de icono para bandeja / Procesamiento de imágenes |
+| Library | Purpose |
+|---------|---------|
+| `pynput` | Low-level keyboard/mouse control |
+| `keyboard` | Global system hotkeys |
+| `pyperclip` | Clipboard access |
+| `pystray` | System tray icon |
+| `pillow` | Tray icon generation / Image processing |
 | `pytesseract` | OCR (Tesseract wrapper) |
-| `opencv-python` | Procesamiento de imágenes para OCR |
-| `mss` | Captura de pantalla rápida |
+| `opencv-python` | Image processing for OCR |
+| `mss` | Fast screen capture |
 
-## ⌨️ Uso Básico
+## ⌨️ Basic Usage
 
-1. **Añade textos** → Click en "[+] Añadir" o "[I] Importar"
-2. **Configura delays** → Ajusta delay global o por entrada
-3. **Elige método** → SendKeys (natural) o Ctrl+V (rápido)
-4. **Presiona F9** → Cambia a la ventana objetivo (tienes 3s por defecto)
-5. **F10 para pausar** → F9 para detener completamente
+1. **Add texts** → Click "[+] Add" or "[I] Import"
+2. **Configure delays** → Adjust global delay or per-entry
+3. **Choose method** → SendKeys (natural) or Ctrl+V (fast)
+4. **Press F9** → Switch to target window (3s default delay)
+5. **F10 to pause** → F9 to stop completely
 
-## 📁 Estructura de Archivos
+## 📁 File Structure
 
 ```
-auto_typer.py          # Aplicación principal
-requirements.txt       # Dependencias Python
-run_auto_typer.bat     # Launcher para Windows (batch)
-Run-AutoTyper.ps1      # Launcher para Windows (PowerShell)
-README.md              # Este archivo
-icon.ico               # Icono de la aplicación
-autotyper_settings.json # Configuración guardada (auto-generado)
+auto_typer.py          # Main application
+requirements.txt       # Python dependencies
+run_auto_typer.bat     # Windows launcher (batch)
+Run-AutoTyper.ps1      # Windows launcher (PowerShell)
+README.md              # This file
+icon.ico               # Application icon
+autotyper_settings.json # Saved config (auto-generated)
 ```
 
-## 💾 Formato de Perfiles (JSON)
+## 💾 Profile Format (JSON)
 
 ```json
 [
   {
-    "text": "Hola mundo
-Segunda línea",
+    "text": "Hello world
+Second line",
     "delay": 0.05,
     "variation": 0.02,
     "repeat": 3
   },
   {
-    "text": "Otra entrada",
+    "text": "Another entry",
     "delay": 0.1,
     "variation": 0.05,
     "repeat": 1
@@ -129,44 +129,43 @@ Segunda línea",
 ]
 ```
 
-## 📝 Formato de Texto Plano (TXT)
+## 📝 Plain Text Format (TXT)
 
 ```
-Primera línea de texto
-Segunda entrada
-Tercera entrada con múltiples
-líneas si usas el diálogo de añadir
+First line of text
+Second entry
+Third entry with multiple
+lines if using add dialog
 ```
 
-## 🔨 Compilar a Ejecutable (Opcional)
+## 🔨 Compile to Executable (Optional)
 
 ```bash
 pip install pyinstaller
 pyinstaller --onefile --windowed --icon=icon.ico --name "AutoTyperByCirwilius" auto_typer.py
 ```
 
-El ejecutable estará en `dist/AutoTyperByCirwilius.exe`
+The executable will be in `dist/AutoTyperByCirwilius.exe`
 
-## 📄 Licencia
+## 📄 License
 
-**MIT License** - Uso libre para fines educativos, personales y comerciales.
+**MIT License** - Free for educational, personal, and commercial use.
 
-## ⚠️ Notas
+## ⚠️ Notes
 
-- **Requiere permisos de administrador** para hotkeys globales en algunas configuraciones de Windows
-- **Antivirus** puede detectar `keyboard` y `pynput` como falsos positivos (son librerías legítimas de automatización)
-- Para mejor compatibilidad, ejecuta como administrador si las hotkeys no funcionan
+- **Requires administrator privileges** for global hotkeys on some Windows configurations
+- **Antivirus** may flag `keyboard` and `pynput` as false positives (legitimate automation libraries)
+- For best compatibility, run as administrator if hotkeys don't work
 
-## 🗺️ Próximas Mejoras (Roadmap)
+## 🗺️ Roadmap
 
-- [ ] Grabación de macros
-- [ ] Soporte para Linux/macOS
-- [ ] Temas oscuros/claros
-- [ ] Portable mode (sin instalación)
-- [ ] Nube de sincronización de perfiles
-- [ ] Plugin system para extensiones
+- [ ] Macro recording
+- [ ] Linux/macOS support
+- [ ] Dark/light themes
+- [ ] Portable mode (no installation)
+- [ ] Profile cloud sync
+- [ ] Plugin system for extensions
 
 ---
 
-**Auto Typer by Cirwilius** - *Tu herramienta de auto-typing libre, gratuita e ilimitada*  
-Desarrollado con ❤️ por Cirwilius
+**Auto Typer by Cirwilius** - Your free, unlimited, open-source auto-typing tool
