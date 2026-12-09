@@ -2,7 +2,7 @@
 
 🆓 **100% GRATUITO E ILIMITADO** - Sin restricciones, sin límites, sin pagos.
 
-Una herramienta de auto-escritura (auto typer) escrita en Python con interfaz gráfica moderna, inspirada en Auto Typer by MurGee pero completamente libre y de código abierto.
+Una herramienta de auto-escritura (auto typer) completa escrita en Python con interfaz gráfica moderna, completamente libre y de código abierto.
 
 ## ✨ Características Principales
 
@@ -14,18 +14,38 @@ Una herramienta de auto-escritura (auto typer) escrita en Python con interfaz gr
 - **Repeticiones globales:** Ejecuta el ciclo completo N veces (0 = infinito)
 - **Variación aleatoria:** Añade humanidad al typing con delays aleatorios
 
+### 🔍 OCR y Lectura de Pantalla
+- **OCR Integrado** - Extrae texto de imágenes y pantalla (Tesseract/Windows OCR)
+- **Lector de pantalla** - Captura y lee texto de cualquier ventana
+- **Detección de texto en imágenes** - Convierte capturas a texto editable
+
+### 🖱️ Contador de Clics del Mouse
+- **Registro de clics** - Cuenta clics izquierdos, derechos y centrales
+- **Estadísticas en tiempo real** - Clics por minuto, totales, por sesión
+- **Exportar datos** - Guarda estadísticas en CSV/JSON
+- **Hotkeys para control** - Iniciar/pausar/reiniciar contador
+
+### ⌨️ Atajos de Texto (Text Shortcuts)
+- **Expansión de abreviaturas** - Escribe "addr" → se expande a tu dirección completa
+- **Plantillas dinámicas** - Variables de fecha, hora, portapapeles, contadores
+- **Activación por hotkey o delimitador** - Espacio, Tab, Enter, o combinación personalizada
+- **Importar/Exportar** - Comparte tus shortcuts en JSON
+
 ### ⌨️ Teclas de Acceso Rápido (Hotkeys)
-- **F9** - Iniciar / Detener
-- **F10** - Pausar / Reanudar
+- **F9** - Iniciar / Detener auto-typing
+- **F10** - Pausar / Reanudar auto-typing
+- **F11** - Iniciar / Detener contador de clics
+- **F12** - Activar / Desactivar text shortcuts
 - Totalmente personalizables desde la configuración
 
 ### 💾 Gestión de Perfiles
 - **Guardar/Cargar configuración** (JSON)
 - **Importar/Exportar entradas** (JSON o TXT)
 - **Entradas desde archivo de texto** (una línea = una entrada)
+- **Perfiles completos** - Auto-typing + OCR + Clics + Shortcuts en un archivo
 
 ### 🖥️ Interfaz y Usabilidad
-- Interfaz moderna con pestañas (Auto Typer, Configuración, Acerca de)
+- Interfaz moderna con pestañas (Auto Typer, OCR, Mouse Counter, Shortcuts, Configuración, Acerca de)
 - Lista de entradas con vista previa, edición, reordenamiento
 - Menú contextual (click derecho)
 - Barra de progreso y estado en tiempo real
@@ -64,7 +84,10 @@ O simplemente ejecuta `run_auto_typer.bat` o `Run-AutoTyper.ps1` (instalan depen
 | `keyboard` | Hotkeys globales del sistema |
 | `pyperclip` | Acceso al portapapeles |
 | `pystray` | Icono en bandeja del sistema |
-| `pillow` | Generación de icono para bandeja |
+| `pillow` | Generación de icono para bandeja / Procesamiento de imágenes |
+| `pytesseract` | OCR (Tesseract wrapper) |
+| `opencv-python` | Procesamiento de imágenes para OCR |
+| `mss` | Captura de pantalla rápida |
 
 ## ⌨️ Uso Básico
 
@@ -91,7 +114,8 @@ autotyper_settings.json # Configuración guardada (auto-generado)
 ```json
 [
   {
-    "text": "Hola mundo\nSegunda línea",
+    "text": "Hola mundo
+Segunda línea",
     "delay": 0.05,
     "variation": 0.02,
     "repeat": 3
@@ -123,25 +147,6 @@ pyinstaller --onefile --windowed --icon=icon.ico --name "AutoTyperByCirwilius" a
 
 El ejecutable estará en `dist/AutoTyperByCirwilius.exe`
 
-## 🆚 Comparación
-
-| Característica | MurGee Auto Typer | Auto Typer by Cirwilius |
-|----------------|-------------------|-------------------------|
-| SendKeys | ✅ | ✅ |
-| Ctrl+V Paste | ✅ | ✅ |
-| Hotkeys globales | ✅ | ✅ |
-| Variación aleatoria | ✅ | ✅ |
-| Múltiples entradas | ✅ | ✅ |
-| OCR / Screen Reader | ✅ | ❌ (planeado) |
-| Mouse Click Counter | ✅ | ❌ (planeado) |
-| Text Shortcuts | ✅ | ❌ (planeado) |
-| Azure OCR | ✅ | ❌ |
-| Bandeja del sistema | ✅ | ✅ |
-| Perfiles JSON | ✅ | ✅ |
-| **Código abierto** | ❌ | ✅ |
-| **Gratuito e ilimitado** | ❌ | ✅ |
-| **Sin restricciones** | ❌ | ✅ |
-
 ## 📄 Licencia
 
 **MIT License** - Uso libre para fines educativos, personales y comerciales.
@@ -154,13 +159,12 @@ El ejecutable estará en `dist/AutoTyperByCirwilius.exe`
 
 ## 🗺️ Próximas Mejoras (Roadmap)
 
-- [ ] OCR integrado (Tesseract/Windows OCR)
-- [ ] Contador de clics del mouse
-- [ ] Atajos de texto expandibles (Text Shortcuts)
 - [ ] Grabación de macros
 - [ ] Soporte para Linux/macOS
 - [ ] Temas oscuros/claros
 - [ ] Portable mode (sin instalación)
+- [ ] Nube de sincronización de perfiles
+- [ ] Plugin system para extensiones
 
 ---
 
