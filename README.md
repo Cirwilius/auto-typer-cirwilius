@@ -51,6 +51,7 @@ A complete auto-typing tool written in Python with a modern GUI, completely free
 - Real-time progress bar and status
 - **Minimize to system tray**
 - Optional minimized start
+- **Dark/Light theme support** with instant switching
 
 ### ⚙️ Advanced Configuration
 - Delay before start (to switch windows)
@@ -161,7 +162,7 @@ The executable will be in `dist/AutoTyperByCirwilius.exe`
 
 - [ ] Macro recording
 - [ ] Linux/macOS support
-- [ ] Dark/light themes
+- [x] Dark/Light themes
 - [ ] Portable mode (no installation)
 - [ ] Profile cloud sync
 - [ ] Plugin system for extensions
