@@ -35,6 +35,7 @@ import ctypes
 from ctypes import wintypes
 import datetime
 import re
+from pathlib import Path
 
 # Optional imports for OCR
 try:
@@ -1512,6 +1513,9 @@ class AutoTyperApp:
         # Plugin Manager
         self.plugin_manager = PluginManager(self)
         
+        # Macro list (recorded macros)
+        self.macro_list = []
+        
         # Cloud Sync Manager
         self.cloud_sync = CloudSyncManager(self)
         self.cloud_sync.on_sync_status = self.on_sync_status
@@ -2494,6 +2498,28 @@ class ExamplePlugin(Plugin):
         
         update_widget(self.root)
 
+    def _update_text_widgets(self, theme):
+        """Update all scrolledtext widgets with theme colors."""
+        def update_widget(widget):
+            if isinstance(widget, (scrolledtext.ScrolledText, tk.Text)):
+                try:
+                    widget.configure(
+                        bg=theme["text_bg"],
+                        fg=theme["text_fg"],
+                        insertbackground=theme["fg"],  # cursor color
+                        selectbackground=theme["select_bg"],
+                        selectforeground=theme["select_fg"]
+                    )
+                except Exception:
+                    pass
+            try:
+                for child in widget.winfo_children():
+                    update_widget(child)
+            except Exception:
+                pass
+
+        update_widget(self.root)
+
     def _update_menus(self, theme):
         """Update menu colors."""
         def update_menu(menu):
@@ -2504,70 +2530,75 @@ class ExamplePlugin(Plugin):
                     activebackground=theme["select_bg"],
                     activeforeground=theme["select_fg"]
                 )
-                # Update submenu items
-                for i in range(menu.index('end') + 1):
+                for i in range(menu.index("end") + 1):
                     try:
-                        submenu = menu.nametowidget(menu.entrycget(i, 'menu'))
+                        submenu = menu.nametowidget(menu.entrycget(i, "menu"))
                         if isinstance(submenu, tk.Menu):
                             update_menu(submenu)
-                    except:
+                    except Exception:
                         pass
-            except:
+            except Exception:
                 pass
-        
+
         try:
-            if hasattr(self.root, 'menu') and self.root.menu:
+            if hasattr(self.root, "menu") and self.root.menu:
                 update_menu(self.root.menu)
-        except:
+        except Exception:
             pass
+
+    def create_about_tab(self):
+        """Build the About tab."""
         about_text = """
         Auto Typer by Cirwilius
         ========================
 
-        Versión: 1.0.0
-        Desarrollado con Python + Tkinter
+        Version: 1.0.0
+        Developed with Python + Tkinter
 
-        🆓 100% GRATUITO E ILIMITADO - Sin restricciones
+        FREE & UNLIMITED - No restrictions
 
-        Características:
-        • Auto-typing con múltiples métodos (SendKeys, Ctrl+V)
-        • OCR / Lector de pantalla integrado (Tesseract)
-        • Contador de clics del mouse con estadísticas
-        • Atajos de texto expandibles (Text Shortcuts)
-        • Grabación y reproducción de macros (teclado + mouse)
-        • Sincronización en la nube (Google Drive, OneDrive, Dropbox, Custom)
-        • Sistema de plugins extensible
-        • Soporte para teclas de acceso rápido (hotkeys)
-        • Delay configurable con variación aleatoria
-        • Múltiples entradas de texto con configuración individual
-        • Repetición de entradas y ciclos globales (0 = infinito)
-        • Minimizado a bandeja del sistema
-        • Guardar/cargar perfiles completos (JSON)
-        • Interfaz moderna y fácil de usar
-        • Código abierto y portable
+        Features:
+        - Auto-typing with multiple methods (SendKeys, Ctrl+V)
+        - Integrated OCR / Screen Reader (Tesseract)
+        - Mouse click counter with statistics
+        - Text Shortcut expander (Text Expander)
+        - Macro recording and playback (keyboard + mouse)
+        - Cloud sync (Google Drive, OneDrive, Dropbox, Custom)
+        - Extensible plugin system
+        - Global hotkey support
+        - Configurable delay with random variation
+        - Multiple text entries with per-entry settings
+        - Entry and global cycle repetition (0 = infinite)
+        - Minimize to system tray
+        - Save/load complete profiles (JSON)
+        - Modern, friendly interface
+        - Open source and portable
 
-        Teclas por defecto:
-        • F9 - Iniciar/Detener Auto-Typer
-        • F10 - Pausar/Reanudar Auto-Typer
-        • F11 - Iniciar/Detener Contador Clics
-        • F12 - Activar/Desactivar Atajos Texto
+        Default hotkeys:
+        - F7  - Start/Stop macro recording
+        - F8  - Play/Stop macro
+        - F9  - Start/Stop Auto-Typer
+        - F10 - Pause/Resume Auto-Typer
+        - F11 - Start/Stop Click Counter
+        - F12 - Enable/Disable Text Shortcuts
 
-        Métodos de escritura:
-        • SendKeys: Simula pulsaciones reales de teclas (más natural)
-        • Ctrl+V: Copia al portapapeles y pega (más rápido para textos largos)
+        Typing methods:
+        - SendKeys: Simulates real keystrokes (more natural)
+        - Ctrl+V:   Copy to clipboard and paste (faster for long texts)
 
-        Librerías utilizadas:
-        • tkinter - Interfaz gráfica
-        • pynput - Control de teclado/mouse
-        • keyboard - Hotkeys globales
-        • pyperclip - Portapapeles
-        • pystray - Bandeja del sistema
-        • PIL/Pillow - Imagen para bandeja / OCR
-        • pytesseract - OCR (Tesseract wrapper)
-        • opencv-python - Procesamiento de imágenes
-        • mss - Captura de pantalla rápida
+        Libraries used:
+        - tkinter       - GUI
+        - pynput        - Keyboard/mouse control
+        - keyboard      - Global hotkeys
+        - pyperclip     - Clipboard
+        - pystray       - System tray
+        - PIL/Pillow    - Tray icon / OCR
+        - pytesseract   - OCR (Tesseract wrapper)
+        - opencv-python - Image processing
+        - mss           - Fast screen capture
+        - requests      - HTTP (cloud sync)
 
-        © 2024 - Auto Typer by Cirwilius
+        (c) 2024 - Auto Typer by Cirwilius
         """
 
         text_widget = scrolledtext.ScrolledText(self.tab_about, wrap=tk.WORD, padx=10, pady=10)
@@ -2575,7 +2606,6 @@ class ExamplePlugin(Plugin):
         text_widget.insert(tk.END, about_text)
         text_widget.config(state=tk.DISABLED)
 
-    # Context menus
     def create_context_menu(self):
         self.context_menu = tk.Menu(self.root, tearoff=0)
         self.context_menu.add_command(label="[E] Editar", command=self.edit_entry)
@@ -3061,14 +3091,21 @@ class ExamplePlugin(Plugin):
         macro = self.macro_recorder.stop_recording()
         if macro and macro.total_actions() > 0:
             self.macro_recorder.current_macro = macro
+            self.macro_list.append(macro)
             self.refresh_macros_list()
+            self.save_macros_to_disk()
         self.macro_btn_record.config(text="[●] Grabar (F7)")
         self.macro_btn_play.config(state=tk.NORMAL)
         self.macro_btn_stop.config(state=tk.DISABLED)
         self.status_var.set("[OK] Grabación completada")
 
     def play_last_macro(self):
-        if not hasattr(self.macro_recorder, 'current_macro') or not self.macro_recorder.current_macro:
+        macro = None
+        if self.macro_list:
+            macro = self.macro_list[-1]
+        elif getattr(self.macro_recorder, "current_macro", None):
+            macro = self.macro_recorder.current_macro
+        if macro is None:
             messagebox.showwarning("Advertencia", "No hay macro para reproducir")
             return
         if self.macro_recorder.recording:
@@ -3085,6 +3122,27 @@ class ExamplePlugin(Plugin):
             self.macro_btn_play.config(text="[▶] Reproducir (F8)")
             self.macro_btn_record.config(state=tk.NORMAL)
             self.macro_btn_stop.config(state=tk.DISABLED)
+
+    def play_selected_macro(self):
+        """Play the macro selected in the list."""
+        macro = self.get_selected_macro()
+        if macro is None:
+            messagebox.showwarning("Advertencia", "Selecciona un macro de la lista")
+            return
+        if macro.total_actions() == 0:
+            messagebox.showwarning("Advertencia", "Este macro no tiene acciones")
+            return
+        if self.macro_recorder.recording:
+            messagebox.showwarning("Advertencia", "Detenga la grabacion antes de reproducir")
+            return
+        if self.macro_recorder.play_macro(macro):
+            self.macro_btn_play.config(text="[■] Detener Reproduccion (F8)")
+            self.macro_btn_record.config(state=tk.DISABLED)
+            self.macro_btn_stop.config(state=tk.NORMAL)
+
+    def stop_macro(self):
+        """Stop macro playback (toolbar stop button)."""
+        self.stop_macro_playback()
 
     def on_macro_status_change(self, state, message):
         """Callback for macro recorder status changes"""
@@ -3416,62 +3474,84 @@ class ExamplePlugin(Plugin):
             self.macros_context_menu.post(event.x_root, event.y_root)
 
     def refresh_macros_list(self):
+        """Refresh the macro list from self.macro_list."""
+        if not hasattr(self, "macros_tree"):
+            return
         for item in self.macros_tree.get_children():
             self.macros_tree.delete(item)
 
-        for i, macro in enumerate(self.macro_recorder.current_macro if hasattr(self, 'macro_recorder') and self.macro_recorder else []):
-            # This will be updated when we add macro list management
-            pass
+        for i, macro in enumerate(getattr(self, "macro_list", [])):
+            duration = macro.duration()
+            self.macros_tree.insert("", tk.END, values=(
+                i + 1,
+                macro.name,
+                macro.description or "-",
+                macro.total_actions(),
+                f"{duration:.2f}",
+                macro.hotkey or "-",
+                macro.repeat_count
+            ))
 
-        # We'll implement a proper macro list storage
-        # For now, use the macro_recorder's current macro if recording
-        pass
+    def get_selected_macro_index(self):
+        """Return the index of the selected macro, or None."""
+        selection = self.macros_tree.selection()
+        if not selection:
+            return None
+        return self.macros_tree.index(selection[0])
 
-    # Macro management methods
-    def new_macro_dialog(self, initial_name="", initial_description="", initial_hotkey="", initial_repeat=1, initial_delay=1.0, edit_index=None):
+    def get_selected_macro(self):
+        """Return the selected Macro object, or None."""
+        index = self.get_selected_macro_index()
+        if index is not None and 0 <= index < len(self.macro_list):
+            return self.macro_list[index]
+        return None
+
+    def new_macro_dialog(self, initial_name="", initial_description="", initial_hotkey="",
+                         initial_repeat=1, initial_delay=1.0, edit_index=None):
+        """Create or edit macro metadata."""
         dialog = tk.Toplevel(self.root)
         dialog.title("Nuevo Macro" if edit_index is None else "Editar Macro")
-        dialog.geometry("500x350")
+        dialog.geometry("500x380")
         dialog.resizable(False, False)
         dialog.transient(self.root)
         dialog.grab_set()
 
         dialog.update_idletasks()
         x = self.root.winfo_x() + (self.root.winfo_width() // 2) - (500 // 2)
-        y = self.root.winfo_y() + (self.root.winfo_height() // 2) - (350 // 2)
+        y = self.root.winfo_y() + (self.root.winfo_height() // 2) - (380 // 2)
         dialog.geometry(f"+{x}+{y}")
 
         ttk.Label(dialog, text="Nombre del macro:").pack(anchor=tk.W, padx=10, pady=(10, 0))
         name_var = tk.StringVar(value="Nuevo Macro" if not initial_name else initial_name)
-        ttk.Entry(dialog, textvariable=name_var, width=50, font=("Consolas", 10)).pack(padx=10, pady=5, fill=tk.X)
+        ttk.Entry(dialog, textvariable=name_var, width=50).pack(padx=10, pady=5, fill=tk.X)
 
-        ttk.Label(dialog, text="Descripción (opcional):").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        ttk.Label(dialog, text="Descripcion (opcional):").pack(anchor=tk.W, padx=10, pady=(10, 0))
         desc_var = tk.StringVar(value=initial_description)
         ttk.Entry(dialog, textvariable=desc_var, width=50).pack(padx=10, pady=5, fill=tk.X)
 
-        ttk.Label(dialog, text="Tecla de acceso rápido (opcional):").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        ttk.Label(dialog, text="Tecla de acceso rapido (opcional):").pack(anchor=tk.W, padx=10, pady=(10, 0))
         hotkey_var = tk.StringVar(value=initial_hotkey)
-        hotkey_entry = ttk.Entry(dialog, textvariable=hotkey_var, width=20, font=("Consolas", 10), justify=tk.CENTER)
+        hotkey_entry = ttk.Entry(dialog, textvariable=hotkey_var, width=20, justify=tk.CENTER)
         hotkey_entry.pack(padx=10, pady=5)
         hotkey_entry.focus()
 
         def on_key(event):
             key = event.keysym.lower()
-            if event.state & 0x4:  # Control
+            if event.state & 0x4:
                 key = "ctrl+" + key
-            if event.state & 0x8:  # Alt
+            if event.state & 0x8:
                 key = "alt+" + key
-            if event.state & 0x1:  # Shift
+            if event.state & 0x1:
                 key = "shift+" + key
             hotkey_var.set(key)
             return "break"
 
         hotkey_entry.bind("<Key>", on_key)
 
-        opt_frame = ttk.LabelFrame(dialog, text="Opciones de Repetición", padding=10)
+        opt_frame = ttk.LabelFrame(dialog, text="Opciones de Repeticion", padding=10)
         opt_frame.pack(fill=tk.X, padx=10, pady=5)
 
-        ttk.Label(opt_frame, text="Repeticiones (0=∞):").grid(row=0, column=0, sticky=tk.W, padx=5, pady=5)
+        ttk.Label(opt_frame, text="Repeticiones (0=infinito):").grid(row=0, column=0, sticky=tk.W, padx=5, pady=5)
         repeat_var = tk.IntVar(value=initial_repeat)
         ttk.Spinbox(opt_frame, from_=0, to=9999, increment=1, textvariable=repeat_var, width=10).grid(row=0, column=1, sticky=tk.W, padx=5, pady=5)
 
@@ -3479,59 +3559,166 @@ class ExamplePlugin(Plugin):
         delay_var = tk.DoubleVar(value=initial_delay)
         ttk.Spinbox(opt_frame, from_=0, to=60, increment=0.1, textvariable=delay_var, width=10).grid(row=1, column=1, sticky=tk.W, padx=5, pady=5)
 
-        # Buttons
         btn_frame = ttk.Frame(dialog)
         btn_frame.pack(fill=tk.X, padx=10, pady=10)
 
         def save_macro():
             name = name_var.get().strip()
             if not name:
-                messagebox.showwarning("Advertencia", "El nombre no puede estar vacío")
+                messagebox.showwarning("Advertencia", "El nombre no puede estar vacio")
                 return
 
-            macro = Macro(name, desc_var.get().strip())
-            macro.hotkey = hotkey_var.get().strip()
-            macro.repeat_count = repeat_var.get()
-            macro.repeat_delay = delay_var.get()
-
-            if edit_index is not None:
-                # This would be for editing an existing macro in a list
-                pass
+            if edit_index is not None and 0 <= edit_index < len(self.macro_list):
+                macro = self.macro_list[edit_index]
+                macro.name = name
+                macro.description = desc_var.get().strip()
+                macro.hotkey = hotkey_var.get().strip()
+                macro.repeat_count = repeat_var.get()
+                macro.repeat_delay = delay_var.get()
+                macro.modified_at = datetime.datetime.now().isoformat()
             else:
-                # Add new macro - for now we'll just store the current macro_recorder's macro
-                pass
+                macro = Macro(name, desc_var.get().strip())
+                macro.hotkey = hotkey_var.get().strip()
+                macro.repeat_count = repeat_var.get()
+                macro.repeat_delay = delay_var.get()
+                self.macro_list.append(macro)
 
             self.refresh_macros_list()
+            self.save_macros_to_disk()
             dialog.destroy()
 
         ttk.Button(btn_frame, text="Guardar", command=save_macro).pack(side=tk.RIGHT, padx=5)
         ttk.Button(btn_frame, text="Cancelar", command=dialog.destroy).pack(side=tk.RIGHT, padx=5)
 
     def edit_macro(self):
-        selection = self.macros_tree.selection()
-        if not selection:
+        """Edit the selected macro metadata."""
+        index = self.get_selected_macro_index()
+        if index is None:
+            messagebox.showwarning("Advertencia", "Selecciona un macro primero")
             return
-        item = selection[0]
-        index = self.macros_tree.index(item)
-        # TODO: Implement editing when we have a macro list
+        macro = self.macro_list[index]
+        self.new_macro_dialog(
+            initial_name=macro.name,
+            initial_description=macro.description,
+            initial_hotkey=macro.hotkey,
+            initial_repeat=macro.repeat_count,
+            initial_delay=macro.repeat_delay,
+            edit_index=index
+        )
 
     def delete_macro(self):
+        """Delete the selected macro(s)."""
         selection = self.macros_tree.selection()
         if not selection:
+            messagebox.showwarning("Advertencia", "Selecciona un macro primero")
             return
-        if messagebox.askyesno("Confirmar", "¿Eliminar el/los macro(s) seleccionado(s)?"):
-            for item in selection:
-                index = self.macros_tree.index(item)
-                # TODO: Remove from macro list
-            self.refresh_macros_list()
+        if not messagebox.askyesno("Confirmar", "Eliminar el/los macro(s) seleccionado(s)?"):
+            return
+
+        indices = sorted((self.macros_tree.index(i) for i in selection), reverse=True)
+        for idx in indices:
+            if 0 <= idx < len(self.macro_list):
+                self.macro_list.pop(idx)
+        self.refresh_macros_list()
+        self.save_macros_to_disk()
 
     def clear_macros(self):
-        if hasattr(self, 'macro_recorder') and self.macro_recorder.current_macro:
-            if messagebox.askyesno("Confirmar", "¿Eliminar todos los macros?"):
-                # TODO: Clear macro list
-                self.refresh_macros_list()
+        """Delete all macros."""
+        if not self.macro_list:
+            return
+        if not messagebox.askyesno("Confirmar", "Eliminar TODOS los macros?"):
+            return
+        self.macro_list.clear()
+        self.refresh_macros_list()
+        self.save_macros_to_disk()
+
+    def copy_macro(self):
+        """Copy the selected macro to the clipboard as JSON."""
+        macro = self.get_selected_macro()
+        if macro is None:
+            messagebox.showwarning("Advertencia", "Selecciona un macro primero")
+            return
+        pyperclip.copy(json.dumps(macro.to_dict(), indent=2, ensure_ascii=False))
+        messagebox.showinfo("Copiado", "Macro copiado al portapapeles (JSON)")
+
+    def duplicate_macro(self):
+        """Duplicate the selected macro."""
+        index = self.get_selected_macro_index()
+        if index is None:
+            messagebox.showwarning("Advertencia", "Selecciona un macro primero")
+            return
+        source = self.macro_list[index]
+        clone = Macro.from_dict(source.to_dict())
+        clone.name = source.name + " (copia)"
+        clone.created_at = datetime.datetime.now().isoformat()
+        clone.modified_at = datetime.datetime.now().isoformat()
+        self.macro_list.insert(index + 1, clone)
+        self.refresh_macros_list()
+        self.save_macros_to_disk()
+        messagebox.showinfo("Duplicado", f"'{source.name}' duplicado")
+
+    def change_macro_hotkey(self):
+        """Change the hotkey of the selected macro."""
+        index = self.get_selected_macro_index()
+        if index is None:
+            messagebox.showwarning("Advertencia", "Selecciona un macro primero")
+            return
+        macro = self.macro_list[index]
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Cambiar Tecla del Macro")
+        dialog.geometry("320x160")
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        ttk.Label(dialog, text=f"Macro: {macro.name}").pack(pady=(15, 5))
+
+        var = tk.StringVar(value=macro.hotkey or "")
+        entry = ttk.Entry(dialog, textvariable=var, font=("Consolas", 12), justify=tk.CENTER)
+        entry.pack(pady=10)
+        entry.focus()
+
+        def on_key(event):
+            key = event.keysym.lower()
+            if event.state & 0x4:
+                key = "ctrl+" + key
+            if event.state & 0x8:
+                key = "alt+" + key
+            if event.state & 0x1:
+                key = "shift+" + key
+            var.set(key)
+            return "break"
+
+        entry.bind("<Key>", on_key)
+
+        def save():
+            macro.hotkey = var.get().strip()
+            macro.modified_at = datetime.datetime.now().isoformat()
+            self.refresh_macros_list()
+            self.save_macros_to_disk()
+            dialog.destroy()
+
+        ttk.Button(dialog, text="Guardar", command=save).pack(pady=10)
+
+    def test_macro_playback(self):
+        """Play the selected macro once to test it."""
+        macro = self.get_selected_macro()
+        if macro is None:
+            messagebox.showwarning("Advertencia", "Selecciona un macro primero")
+            return
+        if macro.total_actions() == 0:
+            messagebox.showwarning("Advertencia", "Este macro no tiene acciones")
+            return
+        if self.macro_recorder.recording:
+            messagebox.showwarning("Advertencia", "Detenga la grabacion antes de reproducir")
+            return
+
+        self.macro_recorder.play_macro(macro, repeat_count=1, repeat_delay=0.5)
+        self.on_macro_status_change("playing", "Probando macro...")
 
     def import_macros(self):
+        """Import macros from a JSON file."""
         file_path = filedialog.askopenfilename(
             title="Importar macros",
             filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
@@ -3540,37 +3727,64 @@ class ExamplePlugin(Plugin):
             return
 
         try:
-            with open(file_path, 'r', encoding='utf-8') as f:
+            with open(file_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if isinstance(data, list):
-                # TODO: Import macros
-                self.refresh_macros_list()
-                messagebox.showinfo("Éxito", f"Se importaron {len(data)} macros")
+
+            macros = data if isinstance(data, list) else data.get("macros", [])
+            count = 0
+            for item in macros:
+                if isinstance(item, dict) and "actions" in item:
+                    self.macro_list.append(Macro.from_dict(item))
+                    count += 1
+
+            self.refresh_macros_list()
+            self.save_macros_to_disk()
+            messagebox.showinfo("Exito", f"Se importaron {count} macros")
         except Exception as e:
             messagebox.showerror("Error", f"Error al importar: {e}")
 
     def export_macros(self):
-        # TODO: Export macros
-        messagebox.showinfo("Info", "Función de exportación en desarrollo")
+        """Export all macros to a JSON file."""
+        if not self.macro_list:
+            messagebox.showwarning("Advertencia", "No hay macros para exportar")
+            return
 
-    def refresh_macros_list(self):
-        for item in self.macros_tree.get_children():
-            self.macros_tree.delete(item)
+        file_path = filedialog.asksaveasfilename(
+            title="Exportar macros",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
+        )
+        if not file_path:
+            return
 
-        # TODO: Populate with actual macros when we have a macro list
-        # For now, show placeholder if recording
-        if hasattr(self, 'macro_recorder') and self.macro_recorder and self.macro_recorder.current_macro:
-            macro = self.macro_recorder.current_macro
-            duration = macro.duration()
-            self.macros_tree.insert("", tk.END, values=(
-                1,
-                macro.name,
-                macro.description or "-",
-                macro.total_actions(),
-                f"{duration:.2f}",
-                macro.hotkey or "-",
-                macro.repeat_count
-            ))
+        try:
+            data = [m.to_dict() for m in self.macro_list]
+            with open(file_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+            messagebox.showinfo("Exito", f"{len(data)} macros exportados correctamente")
+        except Exception as e:
+            messagebox.showerror("Error", f"Error al exportar: {e}")
+
+    def save_macros_to_disk(self):
+        """Persist the macro list next to the app settings file."""
+        try:
+            macro_file = get_settings_path().parent / "macros.json"
+            macro_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(macro_file, "w", encoding="utf-8") as f:
+                json.dump([m.to_dict() for m in self.macro_list], f, indent=2, ensure_ascii=False)
+        except Exception as e:
+            print(f"Error guardando macros: {e}")
+
+    def load_macros_from_disk(self):
+        """Load the macro list from disk."""
+        try:
+            macro_file = get_settings_path().parent / "macros.json"
+            if macro_file.exists():
+                with open(macro_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                self.macro_list = [Macro.from_dict(d) for d in data if isinstance(d, dict)]
+        except Exception as e:
+            print(f"Error cargando macros: {e}")
 
     # Settings methods
     def update_method(self):

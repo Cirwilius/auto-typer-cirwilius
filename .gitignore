@@ -1,3 +1,7 @@
-.gitignore
 __pycache__/
 *.pyc
+dist/
+build/
+*.spec
+autotyper_settings.json
+portable_mode
