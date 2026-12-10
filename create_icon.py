@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create an ICO file for Auto Typer by Cirwilius"
+"""Create an ICO file for Auto Typer by Cirwilius"""
 
 from PIL import Image, ImageDraw
 

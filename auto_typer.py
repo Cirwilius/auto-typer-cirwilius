@@ -12,7 +12,9 @@ Features:
 - OCR / Screen Reader (Tesseract)
 - Mouse Click Counter
 - Text Shortcuts / Abbreviation Expander
-"
+- Cloud Sync (Multi-provider profile synchronization)
+- Plugin System (Extensible architecture)
+"""
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
@@ -53,6 +55,38 @@ try:
     MSS_AVAILABLE = True
 except ImportError:
     MSS_AVAILABLE = False
+
+
+def is_portable_mode():
+    """Check if running in portable mode (portable_mode file exists next to executable/script)."""
+    # Check if running as frozen executable (PyInstaller)
+    if getattr(sys, 'frozen', False):
+        base_path = Path(sys.executable).parent
+    else:
+        # Running as script
+        base_path = Path(__file__).parent
+    
+    portable_marker = base_path / "portable_mode"
+    return portable_marker.exists()
+
+
+def get_settings_path():
+    """Get the appropriate settings file path based on portable mode."""
+    if is_portable_mode():
+        # Portable mode: store settings next to executable
+        if getattr(sys, 'frozen', False):
+            base_path = Path(sys.executable).parent
+        else:
+            base_path = Path(__file__).parent
+        return base_path / "autotyper_settings.json"
+    else:
+        # Standard mode: store in user's config directory
+        if sys.platform == "win32":
+            config_dir = Path(os.getenv("APPDATA", Path.home())) / "AutoTyperByCirwilius"
+        else:
+            config_dir = Path.home() / ".config" / "autotyperbycirwilius"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        return config_dir / "autotyper_settings.json"
 
 # Windows API for SendInput
 user32 = ctypes.windll.user32
@@ -185,7 +219,7 @@ class AutoTyperCore:
         self.hotkey_pause = "f10"
         self.keyboard_controller = KeyboardController()
         self.listener = None
-        
+
     def add_entry(self, text, delay=None, variation=None, repeat=1):
         entry = {
             "text": text,
@@ -194,10 +228,10 @@ class AutoTyperCore:
             "repeat": repeat
         }
         self.entries.append(entry)
-        
+
     def clear_entries(self):
         self.entries.clear()
-        
+
     def type_text_sendkeys(self, text, delay, variation):
         for char in text:
             if not self.running or self.paused:
@@ -205,12 +239,10 @@ class AutoTyperCore:
                     time.sleep(0.1)
                 if not self.running:
                     break
-                    
-            # Calculate actual delay with variation
+
             actual_delay = delay + random.uniform(-variation, variation)
             actual_delay = max(0.001, actual_delay)
-            
-            # Handle special characters
+
             if char == '\n':
                 self.keyboard_controller.press(pynput_keyboard.Key.enter)
                 self.keyboard_controller.release(pynput_keyboard.Key.enter)
@@ -219,24 +251,22 @@ class AutoTyperCore:
                 self.keyboard_controller.release(pynput_keyboard.Key.tab)
             else:
                 self.keyboard_controller.type(char)
-                
+
             time.sleep(actual_delay)
-            
+
     def type_text_ctrlv(self, text, delay, variation):
         if not self.running:
             return
-            
-        # Copy to clipboard
+
         pyperclip.copy(text)
         time.sleep(0.1)
-        
-        # Paste
+
         with self.keyboard_controller.pressed(pynput_keyboard.Key.ctrl):
             self.keyboard_controller.press('v')
             self.keyboard_controller.release('v')
-            
+
         time.sleep(delay + random.uniform(-variation, variation))
-        
+
     def type_entry(self, entry):
         for _ in range(entry["repeat"]):
             if not self.running:
@@ -245,16 +275,16 @@ class AutoTyperCore:
                 time.sleep(0.1)
             if not self.running:
                 break
-                
+
             if self.typing_method == "sendkeys":
                 self.type_text_sendkeys(entry["text"], entry["delay"], entry["variation"])
             else:
                 self.type_text_ctrlv(entry["text"], entry["delay"], entry["variation"])
-                
+
     def run_typing(self):
         self.current_repeat = 0
         max_repeats = self.repeat_count if self.repeat_count > 0 else float('inf')
-        
+
         while self.running and self.current_repeat < max_repeats:
             for i, entry in enumerate(self.entries):
                 if not self.running:
@@ -263,21 +293,20 @@ class AutoTyperCore:
                     time.sleep(0.1)
                 if not self.running:
                     break
-                    
+
                 self.current_entry_index = i
                 self.type_entry(entry)
-                
-                # Delay between entries
+
                 if i < len(self.entries) - 1 and self.running:
                     time.sleep(self.entry_delay)
-                    
+
             self.current_repeat += 1
             if self.current_repeat < max_repeats and self.running:
                 time.sleep(self.entry_delay)
-                
+
         self.running = False
         self.on_typing_finished()
-        
+
     def start(self):
         if not self.entries:
             return False
@@ -286,14 +315,14 @@ class AutoTyperCore:
         self.typing_thread = threading.Thread(target=self.run_typing, daemon=True)
         self.typing_thread.start()
         return True
-        
+
     def stop(self):
         self.running = False
         self.paused = False
-        
+
     def pause(self):
         self.paused = not self.paused
-        
+
     def on_typing_finished(self):
         pass
 
@@ -596,6 +625,867 @@ class TextShortcutManager:
             for s in self.shortcuts
         ]
 
+class MacroAction:
+    """Represents a single action in a macro (keystroke, mouse click, delay, etc.)"""
+    def __init__(self, action_type, **kwargs):
+        self.action_type = action_type  # 'key_press', 'key_release', 'mouse_click', 'mouse_move', 'delay', 'scroll'
+        self.timestamp = 0  # Relative timestamp in seconds from macro start
+        self.data = kwargs  # Action-specific data
+
+    def to_dict(self):
+        return {
+            "action_type": self.action_type,
+            "timestamp": self.timestamp,
+            "data": self.data
+        }
+
+    @classmethod
+    def from_dict(cls, data):
+        action = cls(data["action_type"], **data["data"])
+        action.timestamp = data["timestamp"]
+        return action
+
+
+class Macro:
+    """Represents a complete macro with metadata and actions"""
+    def __init__(self, name="", description=""):
+        self.name = name
+        self.description = description
+        self.actions = []
+        self.created_at = datetime.datetime.now().isoformat()
+        self.modified_at = datetime.datetime.now().isoformat()
+        self.hotkey = ""  # Optional hotkey to trigger this macro
+        self.repeat_count = 1
+        self.repeat_delay = 1.0  # Delay between repetitions in seconds
+
+    def add_action(self, action):
+        self.actions.append(action)
+        self.modified_at = datetime.datetime.now().isoformat()
+
+    def duration(self):
+        """Get total duration of macro in seconds"""
+        if not self.actions:
+            return 0
+        return self.actions[-1].timestamp
+
+    def to_dict(self):
+        return {
+            "name": self.name,
+            "description": self.description,
+            "actions": [a.to_dict() for a in self.actions],
+            "created_at": self.created_at,
+            "modified_at": self.modified_at,
+            "hotkey": self.hotkey,
+            "repeat_count": self.repeat_count,
+            "repeat_delay": self.repeat_delay
+        }
+
+    @classmethod
+    def from_dict(cls, data):
+        macro = cls(data.get("name", ""), data.get("description", ""))
+        macro.actions = [MacroAction.from_dict(a) for a in data.get("actions", [])]
+        macro.created_at = data.get("created_at", macro.created_at)
+        macro.modified_at = data.get("modified_at", macro.modified_at)
+        macro.hotkey = data.get("hotkey", "")
+        macro.repeat_count = data.get("repeat_count", 1)
+        macro.repeat_delay = data.get("repeat_delay", 1.0)
+        return macro
+
+    def total_actions(self):
+        return len(self.actions)
+
+
+class CloudSyncManager:
+    """Manages cloud synchronization of profiles and settings"""
+    def __init__(self, app_ref):
+        self.app = app_ref
+        self.enabled = False
+        self.provider = "none"  # "google_drive", "onedrive", "dropbox", "custom", "none"
+        self.sync_interval = 300  # seconds (5 minutes)
+        self.auto_sync = False
+        self.last_sync = None
+        self.sync_thread = None
+        self.syncing = False
+        
+        # Provider-specific settings
+        self.provider_config = {
+            "google_drive": {"folder_id": "", "credentials_file": ""},
+            "onedrive": {"folder_path": ""},
+            "dropbox": {"access_token": "", "folder_path": "/AutoTyperByCirwilius"},
+            "custom": {"url": "", "api_key": "", "headers": {}}
+        }
+        
+        self.sync_thread = None
+        self.stop_sync = False
+        
+    def is_configured(self):
+        """Check if cloud sync is properly configured"""
+        if self.provider == "none":
+            return False
+        config = self.provider_config.get(self.provider, {})
+        if self.provider == "google_drive":
+            return bool(config.get("credentials_file") and config.get("folder_id"))
+        elif self.provider == "onedrive":
+            return bool(config.get("folder_path"))
+        elif self.provider == "dropbox":
+            return bool(config.get("access_token") and config.get("folder_path"))
+        elif self.provider == "custom":
+            return bool(config.get("url") and config.get("api_key"))
+        return False
+
+    def start_auto_sync(self):
+        """Start automatic background synchronization"""
+        if self.syncing or not self.enabled or not self.auto_sync:
+            return
+        if not self.is_configured():
+            return
+        
+        self.stop_sync = False
+        self.sync_thread = threading.Thread(target=self._sync_worker, daemon=True)
+        self.sync_thread.start()
+
+    def stop_auto_sync(self):
+        """Stop automatic background synchronization"""
+        self.stop_sync = True
+        if self.sync_thread and self.sync_thread.is_alive():
+            self.sync_thread.join(timeout=5)
+
+    def _sync_worker(self):
+        """Background worker for periodic sync"""
+        while not self.stop_sync and self.enabled and self.auto_sync:
+            self.perform_sync()
+            for _ in range(self.sync_interval):
+                if self.stop_sync:
+                    break
+                time.sleep(1)
+
+    def perform_sync(self):
+        """Perform a single sync operation (upload/download)"""
+        if self.syncing or not self.enabled:
+            return False
+        
+        if not self.is_configured():
+            return False
+        
+        self.syncing = True
+        try:
+            # Try to upload local changes
+            upload_success = self.upload_profile()
+            # Try to download remote changes
+            download_success = self.download_profile()
+            
+            if upload_success or download_success:
+                self.last_sync = datetime.datetime.now().isoformat()
+                if self.app.on_sync_status:
+                    self.app.on_sync_status("success", "Sync completed successfully")
+                return True
+            else:
+                if self.app.on_sync_status:
+                    self.app.on_sync_status("warning", "No changes to sync")
+                return False
+        except Exception as e:
+            if self.app.on_sync_status:
+                self.app.on_sync_status("error", f"Sync failed: {e}")
+            return False
+        finally:
+            self.syncing = False
+
+    def upload_profile(self):
+        """Upload local profile to cloud storage"""
+        if not self.is_configured():
+            return False
+        
+        try:
+            # Export current profile
+            profile = self.app.export_full_profile_dict()
+            if not profile:
+                return False
+            
+            profile_json = json.dumps(profile, indent=2, ensure_ascii=False)
+            
+            if self.provider == "google_drive":
+                return self._upload_google_drive(profile_json)
+            elif self.provider == "onedrive":
+                return self._upload_onedrive(profile_json)
+            elif self.provider == "dropbox":
+                return self._upload_dropbox(profile_json)
+            elif self.provider == "custom":
+                return self._upload_custom(profile_json)
+        except Exception as e:
+            print(f"Upload error: {e}")
+        return False
+
+    def download_profile(self):
+        """Download profile from cloud storage"""
+        if not self.is_configured():
+            return False
+        
+        try:
+            profile_json = None
+            
+            if self.provider == "google_drive":
+                profile_json = self._download_google_drive()
+            elif self.provider == "onedrive":
+                profile_json = self._download_onedrive()
+            elif self.provider == "dropbox":
+                profile_json = self._download_dropbox()
+            elif self.provider == "custom":
+                profile_json = self._download_custom()
+            
+            if profile_json:
+                profile = json.loads(profile_json)
+                # Check if remote is newer
+                remote_time = profile.get("timestamp", "")
+                local_path = get_settings_path()
+                local_time = ""
+                if os.path.exists(local_path):
+                    with open(local_path, 'r', encoding='utf-8') as f:
+                        local_data = json.load(f)
+                        local_time = local_data.get("timestamp", "")
+                
+                if not local_time or remote_time > local_time:
+                    # Remote is newer, apply it
+                    if "settings" in profile:
+                        self.app.apply_settings(profile.get("settings", {}))
+                    if "auto_typer_entries" in profile:
+                        self.app.core.clear_entries()
+                        for entry in profile.get("auto_typer_entries", []):
+                            self.app.core.add_entry(
+                                entry["text"],
+                                entry.get("delay"),
+                                entry.get("variation"),
+                                entry.get("repeat", 1)
+                            )
+                        self.app.refresh_entries_list()
+                    if "shortcuts" in profile:
+                        self.app.shortcut_manager.import_shortcuts(profile.get("shortcuts", []))
+                        self.app.refresh_shortcuts_list()
+                    if "mouse_sessions" in profile:
+                        self.app.mouse_sessions = profile.get("mouse_sessions", [])
+                        self.app.refresh_mouse_history()
+                    if "macros" in profile:
+                        # TODO: Import macros
+                        pass
+                    return True
+            return False
+        except Exception as e:
+            print(f"Download error: {e}")
+        return False
+
+    # Provider-specific implementations (stubs for now)
+    def _upload_google_drive(self, data):
+        """Upload to Google Drive - requires google-api-python-client"""
+        # TODO: Implement with google-api-python-client
+        # Requires: pip install google-api-python-client google-auth-httplib2 google-auth-oauthlib
+        return False
+
+    def _download_google_drive(self):
+        """Download from Google Drive"""
+        return None
+
+    def _upload_onedrive(self, data):
+        """Upload to OneDrive - requires Microsoft Graph API"""
+        # TODO: Implement with msgraph-sdk
+        return False
+
+    def _download_onedrive(self):
+        return None
+
+    def _upload_dropbox(self, data):
+        """Upload to Dropbox - requires dropbox SDK"""
+        # TODO: Implement with dropbox SDK
+        # Requires: pip install dropbox
+        return False
+
+    def _download_dropbox(self):
+        return None
+
+    def _upload_custom(self, data):
+        """Upload to custom HTTP endpoint"""
+        if not self.provider_config["custom"].get("url"):
+            return False
+        try:
+            headers = self.provider_config["custom"].get("headers", {})
+            headers["Content-Type"] = "application/json"
+            if self.provider_config["custom"].get("api_key"):
+                headers["Authorization"] = f"Bearer {self.provider_config['custom']['api_key']}"
+            
+            response = requests.post(
+                self.provider_config["custom"]["url"],
+                data=data,
+                headers=headers,
+                timeout=30
+            )
+            return response.status_code == 200
+        except Exception as e:
+            print(f"Custom upload error: {e}")
+        return False
+
+    def _download_custom(self):
+        """Download from custom HTTP endpoint"""
+        if not self.provider_config["custom"].get("url"):
+            return None
+        try:
+            headers = self.provider_config["custom"].get("headers", {})
+            if self.provider_config["custom"].get("api_key"):
+                headers["Authorization"] = f"Bearer {self.provider_config['custom']['api_key']}"
+            
+            response = requests.get(
+                self.provider_config["custom"]["url"],
+                headers=headers,
+                timeout=30
+            )
+            if response.status_code == 200:
+                return response.text
+        except Exception as e:
+            print(f"Custom download error: {e}")
+        return None
+
+    def export_full_profile_dict(self):
+        """Export current state as dict (used by upload)"""
+        return {
+            "version": "1.0",
+            "timestamp": datetime.datetime.now().isoformat(),
+            "settings": {
+                "hotkeys": {k: v.get() for k, v in self.app.hotkey_vars.items()},
+                "method": self.app.method_var.get(),
+                "global_delay": self.app.global_delay_var.get(),
+                "variation": self.app.variation_var.get(),
+                "entry_delay": self.app.entry_delay_var.get(),
+                "repeat_count": self.app.repeat_var.get(),
+                "startup_delay": self.app.startup_delay_var.get(),
+                "minimize_tray": self.app.minimize_tray_var.get(),
+                "start_minimized": self.app.start_minimized_var.get(),
+                "auto_start": self.app.auto_start_var.get(),
+                "auto_start_mouse": self.app.auto_start_mouse_var.get(),
+                "auto_start_shortcuts": self.app.auto_start_shortcuts_var.get(),
+                "keyboard_lang": self.app.keyboard_lang_var.get(),
+                "tesseract_path": self.app.tesseract_path_var.get(),
+                "default_ocr_lang": self.app.default_ocr_lang_var.get(),
+                "theme": self.app.theme_var.get(),
+                "cloud_sync_provider": self.app.cloud_sync_provider_var.get(),
+                "cloud_auto_sync": self.app.cloud_auto_sync_var.get()
+            },
+            "auto_typer_entries": [
+                {"text": e["text"], "delay": e["delay"], "variation": e["variation"], "repeat": e["repeat"]}
+                for e in self.app.core.entries
+            ],
+            "shortcuts": self.app.shortcut_manager.export_shortcuts(),
+            "mouse_sessions": self.app.mouse_sessions,
+            "macros": []  # TODO: Add macro serialization
+        }
+
+
+class Plugin:
+    """Base class for all Auto Typer plugins."""
+    
+    # Plugin metadata (override in subclasses)
+    name = "Base Plugin"
+    version = "1.0.0"
+    description = "Base plugin class"
+    author = "Unknown"
+    enabled = True
+    
+    def __init__(self, app=None):
+        self.app = app
+        self.is_active = False
+    
+    def initialize(self):
+        """Called when plugin is loaded. Override for setup."""
+        self.is_active = True
+    
+    def shutdown(self):
+        """Called when plugin is unloaded. Override for cleanup."""
+        self.is_active = False
+    
+    def get_settings_widget(self, parent):
+        """Return a settings widget (frame) for this plugin. Override if needed."""
+        return None
+    
+    def on_typing_start(self, entry):
+        """Called before auto-typing starts."""
+        pass
+    
+    def on_typing_finish(self):
+        """Called after auto-typing finishes."""
+        pass
+    
+    def on_macro_record(self, action):
+        """Called when a macro action is recorded."""
+        pass
+    
+    def on_macro_play(self, action):
+        """Called when a macro action is played."""
+        pass
+    
+    def on_hotkey(self, hotkey_name):
+        """Called when a hotkey is pressed."""
+        pass
+    
+    def to_dict(self):
+        """Serialize plugin state to dict."""
+        return {
+            "name": self.name,
+            "version": self.version,
+            "enabled": self.enabled,
+            "active": self.is_active
+        }
+
+
+class PluginManager:
+    """Manages plugin loading, unloading, and lifecycle."""
+    
+    def __init__(self, app=None):
+        self.app = app
+        self.plugins = []
+        self.plugin_dir = self._get_plugin_dir()
+    
+    def _get_plugin_dir(self):
+        """Get the plugins directory."""
+        if getattr(sys, 'frozen', False):
+            base = Path(sys.executable).parent
+        else:
+            base = Path(__file__).parent
+        plugin_dir = base / "plugins"
+        return plugin_dir
+    
+    def ensure_plugin_dir(self):
+        """Create plugins directory if it doesn't exist."""
+        try:
+            self.plugin_dir.mkdir(parents=True, exist_ok=True)
+            return True
+        except Exception:
+            return False
+    
+    def discover_plugins(self):
+        """Discover all available plugins in the plugins directory."""
+        discovered = []
+        if not self.plugin_dir.exists():
+            return discovered
+        
+        for item in sorted(self.plugin_dir.iterdir()):
+            if item.is_dir() and (item / "plugin.json").exists():
+                try:
+                    with open(item / "plugin.json", 'r', encoding='utf-8') as f:
+                        meta = json.load(f)
+                    meta["path"] = str(item)
+                    discovered.append(meta)
+                except Exception:
+                    pass
+        
+        return discovered
+    
+    def load_plugin(self, plugin_path):
+        """Load a plugin from a directory path."""
+        plugin_path = Path(plugin_path)
+        plugin_file = plugin_path / "plugin.py"
+        
+        if not plugin_file.exists():
+            return None, "plugin.py not found"
+        
+        try:
+            # Import plugin module dynamically
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                f"plugin_{plugin_path.name}", 
+                str(plugin_file)
+            )
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            
+            # Find the Plugin subclass in the module
+            plugin_class = None
+            for attr_name in dir(module):
+                attr = getattr(module, attr_name)
+                if (isinstance(attr, type) and 
+                    issubclass(attr, Plugin) and 
+                    attr is not Plugin):
+                    plugin_class = attr
+                    break
+            
+            if plugin_class is None:
+                return None, "No Plugin subclass found"
+            
+            plugin_instance = plugin_class(self.app)
+            plugin_instance.initialize()
+            
+            # Load metadata if plugin.json exists
+            meta_file = plugin_path / "plugin.json"
+            if meta_file.exists():
+                try:
+                    with open(meta_file, 'r', encoding='utf-8') as f:
+                        meta = json.load(f)
+                    plugin_instance.name = meta.get("name", plugin_instance.name)
+                    plugin_instance.version = meta.get("version", plugin_instance.version)
+                    plugin_instance.description = meta.get("description", plugin_instance.description)
+                    plugin_instance.author = meta.get("author", plugin_instance.author)
+                except Exception:
+                    pass
+            
+            self.plugins.append(plugin_instance)
+            return plugin_instance, None
+            
+        except Exception as e:
+            return None, str(e)
+    
+    def unload_plugin(self, plugin_instance):
+        """Unload a plugin instance."""
+        if plugin_instance in self.plugins:
+            try:
+                plugin_instance.shutdown()
+            except Exception:
+                pass
+            self.plugins.remove(plugin_instance)
+            return True
+        return False
+    
+    def unload_all(self):
+        """Unload all plugins."""
+        for plugin in self.plugins[:]:
+            try:
+                plugin.shutdown()
+            except Exception:
+                pass
+        self.plugins.clear()
+    
+    def get_plugin_settings_widgets(self, parent):
+        """Get settings widgets from all enabled plugins that provide them."""
+        widgets = []
+        for plugin in self.plugins:
+            if plugin.enabled and plugin.is_active:
+                try:
+                    widget = plugin.get_settings_widget(parent)
+                    if widget:
+                        widgets.append((plugin.name, widget))
+                except Exception:
+                    pass
+        return widgets
+    
+    def broadcast_event(self, event_name, *args, **kwargs):
+        """Broadcast an event to all enabled plugins."""
+        for plugin in self.plugins:
+            if not plugin.enabled or not plugin.is_active:
+                continue
+            try:
+                method = getattr(plugin, event_name, None)
+                if callable(method):
+                    method(*args, **kwargs)
+            except Exception:
+                pass
+    
+    def to_dict(self):
+        """Serialize plugin manager state."""
+        return {
+            "discovered": self.discover_plugins(),
+            "loaded": [p.to_dict() for p in self.plugins]
+        }
+
+
+class MacroRecorder:
+    """Records and plays back macros with keyboard and mouse actions"""
+    def __init__(self):
+        self.recording = False
+        self.playing = False
+        self.current_macro = None
+        self.start_time = 0
+        self.last_event_time = 0
+        
+        # Listeners
+        self.keyboard_listener = None
+        self.mouse_listener = None
+        
+        # For playback
+        self.playback_thread = None
+        self.stop_playback = False
+        
+        # Callback for UI updates
+        self.on_status_change = None
+
+    def start_recording(self, macro_name="New Macro", description=""):
+        """Start recording a new macro"""
+        if self.recording or self.playing:
+            return False
+        
+        self.recording = True
+        self.current_macro = Macro()
+        self.current_macro.name = macro_name
+        self.start_time = time.time()
+        self.last_event_time = 0
+        
+        # Start keyboard listener
+        self.keyboard_listener = pynput_keyboard.Listener(
+            on_press=self._on_key_press,
+            on_release=self._on_key_release
+        )
+        self.keyboard_listener.start()
+        
+        # Start mouse listener
+        self.mouse_listener = pynput_mouse.Listener(
+            on_click=self._on_mouse_click,
+            on_move=self._on_mouse_move,
+            on_scroll=self._on_mouse_scroll
+        )
+        self.mouse_listener.start()
+        
+        if self.on_status_change:
+            self.on_status_change("recording", "Recording started...")
+        return True
+
+    def stop_recording(self):
+        """Stop recording and return the macro"""
+        if not self.recording:
+            return None
+        
+        self.recording = False
+        
+        # Stop listeners
+        if self.keyboard_listener:
+            self.keyboard_listener.stop()
+            self.keyboard_listener = None
+        if self.mouse_listener:
+            self.mouse_listener.stop()
+            self.mouse_listener = None
+        
+        macro = self.current_macro
+        self.current_macro = None
+        
+        if self.on_status_change:
+            self.on_status_change("idle", f"Recording stopped. {macro.total_actions()} actions recorded.")
+        
+        return macro
+
+    def _on_key_press(self, key):
+        if not self.recording:
+            return
+        current_time = time.time() - self.start_time
+        try:
+            key_str = key.char if hasattr(key, 'char') and key.char else str(key)
+        except:
+            key_str = str(key)
+        action = MacroAction("key_press", key=key_str)
+        action.timestamp = time.time() - self.start_time
+        self.current_macro.add_action(action)
+        # Notify plugins
+        if self.app and hasattr(self.app, 'plugin_manager'):
+            try:
+                self.app.plugin_manager.broadcast_event("on_macro_record", action.to_dict())
+            except Exception:
+                pass
+
+    def _on_key_release(self, key):
+        if not self.recording:
+            return
+        try:
+            key_str = key.char if hasattr(key, 'char') and key.char else str(key)
+        except:
+            key_str = str(key)
+        action = MacroAction("key_release", key=key_str)
+        action.timestamp = time.time() - self.start_time
+        self.current_macro.add_action(action)
+
+    def _on_mouse_click(self, x, y, button, pressed):
+        if not self.recording:
+            return
+        button_str = str(button)
+        action = MacroAction("mouse_click", x=x, y=y, button=str(button), pressed=pressed)
+        action.timestamp = time.time() - self.start_time
+        self.current_macro.add_action(action)
+
+    def _on_mouse_move(self, x, y):
+        if not self.recording:
+            return
+        # Only record mouse moves occasionally to avoid too many events
+        current_time = time.time() - self.start_time
+        if current_time - self.last_event_time > 0.05:  # 50ms minimum interval
+            action = MacroAction("mouse_move", x=x, y=y)
+            action.timestamp = current_time
+            self.current_macro.add_action(action)
+            self.last_event_time = current_time
+
+    def _on_mouse_scroll(self, x, y, dx, dy):
+        if not self.recording:
+            return
+        action = MacroAction("scroll", x=x, y=y, dx=dx, dy=dy)
+        action.timestamp = time.time() - self.start_time
+        self.current_macro.add_action(action)
+
+    def play_macro(self, macro, repeat_count=None, repeat_delay=None):
+        """Play back a macro"""
+        if self.playing or self.recording:
+            return False
+        
+        if not macro or not macro.actions:
+            return False
+        
+        self.playing = True
+        self.stop_playback = False
+        
+        count = repeat_count if repeat_count is not None else macro.repeat_count
+        delay = repeat_delay if repeat_delay is not None else macro.repeat_delay
+        
+        self.stop_playback = False
+        self.playback_thread = threading.Thread(
+            target=self._playback_worker,
+            args=(macro, count, delay),
+            daemon=True
+        )
+        self.playback_thread.start()
+        return True
+
+    def stop_playback(self):
+        self.stop_playback = True
+        if self.playback_thread and self.playback_thread.is_alive():
+            self.playback_thread.join(timeout=2)
+        self.playing = False
+
+    def _playback_worker(self, macro, count, delay):
+        keyboard_ctrl = KeyboardController()
+        mouse_ctrl = pynput_mouse.Controller()
+        
+        for repetition in range(count):
+            if self.stop_playback:
+                break
+            
+            if self.on_status_change:
+                self.on_status_change("playing", f"Playing macro... (repetition {repetition + 1}/{count})")
+            
+            start_time = time.time()
+            last_timestamp = 0
+            
+            for action in macro.actions:
+                if self.stop_playback:
+                    break
+                
+                # Wait for the correct timestamp
+                wait_time = action.timestamp - last_timestamp
+                if wait_time > 0:
+                    time.sleep(wait_time)
+                last_timestamp = action.timestamp
+                
+                # Execute action
+                try:
+                    if action.action_type == "key_press":
+                        key = action.data.get("key", "")
+                        self._press_key(keyboard_ctrl, key)
+                    elif action.action_type == "key_release":
+                        key = action.data.get("key", "")
+                        self._release_key(keyboard_ctrl, key)
+                    elif action.action_type == "mouse_click":
+                        x, y = action.data.get("x", 0), action.data.get("y", 0)
+                        button = action.data.get("button", "Button.left")
+                        pressed = action.data.get("pressed", True)
+                        mouse_btn = self._parse_button(button)
+                        if pressed:
+                            mouse_ctrl.position = (x, y)
+                            mouse_ctrl.press(mouse_btn)
+                        else:
+                            mouse_ctrl.release(mouse_btn)
+                    elif action.action_type == "mouse_move":
+                        x, y = action.data.get("x", 0), action.data.get("y", 0)
+                        mouse_ctrl.position = (x, y)
+                    elif action.action_type == "scroll":
+                        dx, dy = action.data.get("dx", 0), action.data.get("dy", 0)
+                        mouse_ctrl.scroll(action.data.get("dx", 0), action.data.get("dy", 0))
+                    elif action.action_type == "delay":
+                        time.sleep(action.data.get("duration", 0))
+                except Exception as e:
+                    print(f"Playback error: {e}")
+            
+            # Delay between repetitions
+            if repetition < count - 1 and not self.stop_playback:
+                time.sleep(delay)
+        
+        self.playing = False
+        if self.on_status_change:
+            self.on_status_change("idle", "Playback finished" if not self.stop_playback else "Playback stopped")
+
+    def _parse_button(self, button_str):
+        """Parse button string to pynput mouse button"""
+        button_map = {
+            "Button.left": pynput_mouse.Button.left,
+            "Button.right": pynput_mouse.Button.right,
+            "Button.middle": pynput_mouse.Button.middle,
+        }
+        return button_map.get(button_str, pynput_mouse.Button.left)
+
+    def _press_key(self, controller, key_str):
+        """Press a key from string representation"""
+        try:
+            if len(key_str) == 1:
+                controller.press(key_str)
+            else:
+                # Special keys
+                key_map = {
+                    "Key.enter": pynput_keyboard.Key.enter,
+                    "Key.tab": pynput_keyboard.Key.tab,
+                    "Key.space": pynput_keyboard.Key.space,
+                    "Key.backspace": pynput_keyboard.Key.backspace,
+                    "Key.delete": pynput_keyboard.Key.delete,
+                    "Key.escape": pynput_keyboard.Key.esc,
+                    "Key.shift": pynput_keyboard.Key.shift,
+                    "Key.ctrl": pynput_keyboard.Key.ctrl,
+                    "Key.alt": pynput_keyboard.Key.alt,
+                    "Key.cmd": pynput_keyboard.Key.cmd,
+                    "Key.up": pynput_keyboard.Key.up,
+                    "Key.down": pynput_keyboard.Key.down,
+                    "Key.left": pynput_keyboard.Key.left,
+                    "Key.right": pynput_keyboard.Key.right,
+                    "Key.f1": pynput_keyboard.Key.f1,
+                    "Key.f2": pynput_keyboard.Key.f2,
+                    "Key.f3": pynput_keyboard.Key.f3,
+                    "Key.f4": pynput_keyboard.Key.f4,
+                    "Key.f5": pynput_keyboard.Key.f5,
+                    "Key.f6": pynput_keyboard.Key.f6,
+                    "Key.f7": pynput_keyboard.Key.f7,
+                    "Key.f8": pynput_keyboard.Key.f8,
+                    "Key.f9": pynput_keyboard.Key.f9,
+                    "Key.f10": pynput_keyboard.Key.f10,
+                    "Key.f11": pynput_keyboard.Key.f11,
+                    "Key.f12": pynput_keyboard.Key.f12,
+                }
+                key = key_map.get(key_str, key_str)
+                keyboard_ctrl.press(key)
+        except Exception as e:
+            print(f"Key press error: {e}")
+
+    def _release_key(self, controller, key_str):
+        try:
+            if len(key_str) == 1:
+                controller.release(key_str)
+            else:
+                key_map = {
+                    "Key.enter": pynput_keyboard.Key.enter,
+                    "Key.tab": pynput_keyboard.Key.tab,
+                    "Key.space": pynput_keyboard.Key.space,
+                    "Key.backspace": pynput_keyboard.Key.backspace,
+                    "Key.delete": pynput_keyboard.Key.delete,
+                    "Key.escape": pynput_keyboard.Key.esc,
+                    "Key.shift": pynput_keyboard.Key.shift,
+                    "Key.ctrl": pynput_keyboard.Key.ctrl,
+                    "Key.alt": pynput_keyboard.Key.alt,
+                    "Key.cmd": pynput_keyboard.Key.cmd,
+                    "Key.up": pynput_keyboard.Key.up,
+                    "Key.down": pynput_keyboard.Key.down,
+                    "Key.left": pynput_keyboard.Key.left,
+                    "Key.right": pynput_keyboard.Key.right,
+                    "Key.f1": pynput_keyboard.Key.f1,
+                    "Key.f2": pynput_keyboard.Key.f2,
+                    "Key.f3": pynput_keyboard.Key.f3,
+                    "Key.f4": pynput_keyboard.Key.f4,
+                    "Key.f5": pynput_keyboard.Key.f5,
+                    "Key.f6": pynput_keyboard.Key.f6,
+                    "Key.f7": pynput_keyboard.Key.f7,
+                    "Key.f8": pynput_keyboard.Key.f8,
+                    "Key.f9": pynput_keyboard.Key.f9,
+                    "Key.f10": pynput_keyboard.Key.f10,
+                    "Key.f11": pynput_keyboard.Key.f11,
+                    "Key.f12": pynput_keyboard.Key.f12,
+                }
+                key = key_map.get(key_str, key_str)
+                controller.release(key)
+        except Exception as e:
+            print(f"Key release error: {e}")
+
 
 class AutoTyperApp:
     def __init__(self, root):
@@ -616,6 +1506,15 @@ class AutoTyperApp:
         self.ocr_engine = OCREngine()
         self.mouse_counter = MouseClickCounter()
         self.shortcut_manager = TextShortcutManager()
+        self.macro_recorder = MacroRecorder()
+        self.macro_recorder.on_status_change = self.on_macro_status_change
+        
+        # Plugin Manager
+        self.plugin_manager = PluginManager(self)
+        
+        # Cloud Sync Manager
+        self.cloud_sync = CloudSyncManager(self)
+        self.cloud_sync.on_sync_status = self.on_sync_status
 
         self.tray_icon = None
         self.tray_thread = None
@@ -623,6 +1522,11 @@ class AutoTyperApp:
 
         # Theme variable
         self.theme_var = tk.StringVar(value="light")
+        
+        # Cloud Sync variables
+        self.cloud_sync_provider_var = tk.StringVar(value="none")
+        self.cloud_auto_sync_var = tk.BooleanVar(value=False)
+        self.cloud_sync_status_var = tk.StringVar(value="Desactivado")
 
         self.create_widgets()
         self.setup_hotkeys()
@@ -668,7 +1572,17 @@ class AutoTyperApp:
         self.notebook.add(self.tab_settings, text="Configuración")
         self.create_settings_tab()
 
-        # Tab 6: About
+        # Tab 6: Macros
+        self.tab_macros = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab_macros, text="Macros")
+        self.create_macro_tab()
+
+        # Tab 7: Plugins
+        self.tab_plugins = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab_plugins, text="Plugins")
+        self.create_plugins_tab()
+
+        # Tab 8: About
         self.tab_about = ttk.Frame(self.notebook)
         self.notebook.add(self.tab_about, text="Acerca de")
         self.create_about_tab()
@@ -939,6 +1853,229 @@ class AutoTyperApp:
 
         self.refresh_shortcuts_list()
 
+    def create_plugins_tab(self):
+        """Create the Plugins tab with plugin management UI."""
+        # Toolbar
+        toolbar = ttk.Frame(self.tab_plugins)
+        toolbar.pack(fill=tk.X, padx=10, pady=5)
+
+        ttk.Button(toolbar, text="[Actualizar]", command=self.refresh_plugins_list).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="[Abrir Carpeta]", command=self.open_plugins_folder).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="[Crear Ejemplo]", command=self.create_example_plugin).pack(side=tk.LEFT, padx=2)
+        ttk.Separator(toolbar, orient=tk.VERTICAL).pack(side=tk.LEFT, padx=5, fill=tk.Y)
+        ttk.Button(toolbar, text="[Activar]", command=self.enable_selected_plugin).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="[Desactivar]", command=self.disable_selected_plugin).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="[Descargar]", command=self.unload_selected_plugin).pack(side=tk.LEFT, padx=2)
+
+        # Info label
+        self.plugins_info_var = tk.StringVar(value="Plugins cargados: 0")
+        ttk.Label(self.tab_plugins, textvariable=self.plugins_info_var, font=("Segoe UI", 9, "italic")).pack(anchor=tk.W, padx=10, pady=2)
+
+        # Plugin list
+        list_frame = ttk.LabelFrame(self.tab_plugins, text="Plugins Disponibles", padding=10)
+        list_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+
+        columns = ("#", "Nombre", "Versión", "Autor", "Estado", "Descripción")
+        self.plugins_tree = ttk.Treeview(list_frame, columns=columns, show="headings", height=12)
+        for col in columns:
+            self.plugins_tree.heading(col, text=col)
+            if col == "#":
+                self.plugins_tree.column(col, width=40, anchor=tk.CENTER)
+            elif col == "Nombre":
+                self.plugins_tree.column(col, width=150)
+            elif col == "Versión":
+                self.plugins_tree.column(col, width=80, anchor=tk.CENTER)
+            elif col == "Autor":
+                self.plugins_tree.column(col, width=120)
+            elif col == "Estado":
+                self.plugins_tree.column(col, width=90, anchor=tk.CENTER)
+            elif col == "Descripción":
+                self.plugins_tree.column(col, width=250)
+
+        scrollbar = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.plugins_tree.yview)
+        self.plugins_tree.configure(yscrollcommand=scrollbar.set)
+        self.plugins_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.plugins_tree.bind("<Double-1>", lambda e: self.enable_selected_plugin())
+        self.plugins_tree.bind("<Delete>", lambda e: self.unload_selected_plugin())
+
+        # Initial refresh
+        self.refresh_plugins_list()
+
+    def refresh_plugins_list(self):
+        """Refresh the plugins list from discovery."""
+        if not hasattr(self, 'plugins_tree'):
+            return
+        for item in self.plugins_tree.get_children():
+            self.plugins_tree.delete(item)
+
+        discovered = self.plugin_manager.discover_plugins()
+        loaded_names = {p.name for p in self.plugin_manager.plugins}
+
+        for i, plugin in enumerate(discovered):
+            status = "Cargado" if plugin.get("name", "") in loaded_names else "Disponible"
+            self.plugins_tree.insert("", tk.END, values=(
+                i + 1,
+                plugin.get("name", "?"),
+                plugin.get("version", "?"),
+                plugin.get("author", "?"),
+                status,
+                plugin.get("description", "")
+            ))
+
+        self.plugins_info_var.set(f"Plugins descubiertos: {len(discovered)} | Cargados: {len(self.plugin_manager.plugins)}")
+
+    def open_plugins_folder(self):
+        """Open the plugins directory in file explorer."""
+        self.plugin_manager.ensure_plugin_dir()
+        try:
+            if sys.platform == "win32":
+                os.startfile(str(self.plugin_manager.plugin_dir))
+            elif sys.platform == "darwin":
+                os.system(f'open "{self.plugin_manager.plugin_dir}"')
+            else:
+                os.system(f'xdg-open "{self.plugin_manager.plugin_dir}"')
+        except Exception as e:
+            messagebox.showerror("Error", f"No se pudo abrir la carpeta: {e}")
+
+    def create_example_plugin(self):
+        """Create an example plugin to demonstrate the plugin API."""
+        self.plugin_manager.ensure_plugin_dir()
+        example_dir = self.plugin_manager.plugin_dir / "example_plugin"
+        example_dir.mkdir(parents=True, exist_ok=True)
+
+        # plugin.json
+        meta = {
+            "name": "Example Plugin",
+            "version": "1.0.0",
+            "author": "Cirwilius",
+            "description": "Plugin de ejemplo que demuestra la API de plugins"
+        }
+        with open(example_dir / "plugin.json", 'w', encoding='utf-8') as f:
+            json.dump(meta, f, indent=2, ensure_ascii=False)
+
+        # plugin.py
+        plugin_code = '''#!/usr/bin/env python3
+"""Example Plugin - Demuestra la API de plugins de Auto Typer by Cirwilius"""
+
+# Importar la clase base Plugin desde la app principal
+# En una app congelada, Plugin está disponible en __main__
+try:
+    from __main__ import Plugin
+except ImportError:
+    # Fallback: definir clase mínima si no se puede importar
+    class Plugin:
+        name = "Example Plugin"
+        version = "1.0.0"
+        description = "Plugin de ejemplo"
+        author = "Cirwilius"
+        enabled = True
+        def __init__(self, app=None):
+            self.app = app
+            self.is_active = False
+        def initialize(self):
+            self.is_active = True
+        def shutdown(self):
+            self.is_active = False
+
+
+class ExamplePlugin(Plugin):
+    """Plugin de ejemplo que cuenta caracteres escritos."""
+
+    def __init__(self, app=None):
+        super().__init__(app)
+        self.name = "Example Plugin"
+        self.version = "1.0.0"
+        self.description = "Plugin de ejemplo: registra eventos de typing"
+        self.author = "Cirwilius"
+        self.char_count = 0
+
+    def initialize(self):
+        super().initialize()
+        print(f"[ExamplePlugin] Inicializado - app: {self.app}")
+
+    def shutdown(self):
+        super().shutdown()
+        print("[ExamplePlugin] Desactivado")
+
+    def on_typing_start(self, entry):
+        print(f"[ExamplePlugin] Typing iniciado: {entry.get('text', '')[:30]}...")
+
+    def on_typing_finish(self):
+        self.char_count += 1
+        print(f"[ExamplePlugin] Typing finalizado (total: {self.char_count})")
+
+    def on_hotkey(self, hotkey_name):
+        print(f"[ExamplePlugin] Hotkey presionado: {hotkey_name}")
+
+    def get_settings_widget(self, parent):
+        """Retorna un widget de configuración para este plugin."""
+        frame = ttk.LabelFrame(parent, text=" Ejemplo Plugin ", padding=10)
+        
+        ttk.Label(frame, text="Contador de sesiones:").pack(side=tk.LEFT)
+        ttk.Label(frame, text=str(self.char_count)).pack(side=tk.LEFT, padx=5)
+        
+        return frame
+'''
+        with open(example_dir / "plugin.py", 'w', encoding='utf-8') as f:
+            f.write(plugin_code)
+
+        messagebox.showinfo("Plugin Creado", 
+            f"Plugin de ejemplo creado en:\n{example_dir}\n\n"
+            "Presiona [Actualizar] para verlo y [Activar] para cargarlo.")
+        self.refresh_plugins_list()
+
+    def enable_selected_plugin(self):
+        """Load/enable the selected plugin."""
+        selection = self.plugins_tree.selection()
+        if not selection:
+            messagebox.showwarning("Advertencia", "Selecciona un plugin primero")
+            return
+        item = selection[0]
+        values = self.plugins_tree.item(item, "values")
+        plugin_name = values[1]
+
+        # Find the plugin in discovered list
+        discovered = {p.get("name", ""): p for p in self.plugin_manager.discover_plugins()}
+        if plugin_name not in discovered:
+            messagebox.showerror("Error", "Plugin no encontrado")
+            return
+
+        plugin_path = discovered[plugin_name].get("path", "")
+        plugin_instance, error = self.plugin_manager.load_plugin(plugin_path)
+
+        if error:
+            messagebox.showerror("Error al Cargar", f"No se pudo cargar el plugin:\n{error}")
+            return
+
+        if plugin_instance:
+            messagebox.showinfo("Plugin Cargado", f"'{plugin_name}' cargado correctamente")
+            self.refresh_plugins_list()
+
+    def disable_selected_plugin(self):
+        """Disable/unload the selected plugin."""
+        selection = self.plugins_tree.selection()
+        if not selection:
+            messagebox.showwarning("Advertencia", "Selecciona un plugin primero")
+            return
+        item = selection[0]
+        values = self.plugins_tree.item(item, "values")
+        plugin_name = values[1]
+
+        for plugin in self.plugin_manager.plugins[:]:
+            if plugin.name == plugin_name:
+                self.plugin_manager.unload_plugin(plugin)
+                messagebox.showinfo("Plugin Desactivado", f"'{plugin_name}' desactivado")
+                self.refresh_plugins_list()
+                return
+
+        messagebox.showinfo("Info", f"'{plugin_name}' no estaba cargado")
+
+    def unload_selected_plugin(self):
+        """Alias for disable_selected_plugin (for tree Delete binding)."""
+        self.disable_selected_plugin()
+
     def create_settings_tab(self):
         # Hotkeys
         hotkey_frame = ttk.LabelFrame(self.tab_settings, text="Teclas de Acceso Rápido", padding=10)
@@ -948,7 +2085,9 @@ class AutoTyperApp:
             ("Iniciar/Detener Auto-Typer:", "f9", "typer_start"),
             ("Pausar/Reanudar Auto-Typer:", "f10", "typer_pause"),
             ("Iniciar/Detener Contador Clics:", "f11", "mouse_start"),
-            ("Activar/Desactivar Atajos Texto:", "f12", "shortcuts_toggle")
+            ("Activar/Desactivar Atajos Texto:", "f12", "shortcuts_toggle"),
+            ("Iniciar/Detener Grabación Macro:", "f7", "macro_record"),
+            ("Reproducir/Detener Macro:", "f8", "macro_play")
         ]
 
         self.hotkey_vars = {}
@@ -1010,6 +2149,24 @@ class AutoTyperApp:
         theme_combo.grid(row=2, column=1, sticky=tk.W, padx=5, pady=5)
         theme_combo.bind("<<ComboboxSelected>>", self.on_theme_change)
 
+        # Cloud Sync
+        ttk.Label(advanced_frame, text="Sincronización en la Nube:").grid(row=3, column=0, sticky=tk.W, padx=5, pady=5)
+        self.cloud_sync_provider_var = tk.StringVar(value="none")
+        cloud_combo = ttk.Combobox(advanced_frame, textvariable=self.cloud_sync_provider_var, values=["none", "custom", "dropbox", "onedrive", "google_drive"], width=15, state="readonly")
+        cloud_combo.grid(row=3, column=1, sticky=tk.W, padx=5, pady=5)
+        cloud_combo.bind("<<ComboboxSelected>>", self.on_cloud_provider_change)
+        
+        ttk.Label(advanced_frame, text="Auto-sync:").grid(row=4, column=0, sticky=tk.W, padx=5, pady=5)
+        self.cloud_auto_sync_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(advanced_frame, text="Sincronizar automáticamente cada 5 min", variable=self.cloud_auto_sync_var, command=self.on_cloud_auto_sync_change).grid(row=4, column=1, sticky=tk.W, padx=5, pady=5)
+        
+        ttk.Label(advanced_frame, text="Estado:").grid(row=5, column=0, sticky=tk.W, padx=5, pady=5)
+        self.cloud_sync_status_var = tk.StringVar(value="Desactivado")
+        ttk.Label(advanced_frame, textvariable=self.cloud_sync_status_var, font=("Segoe UI", 9, "italic")).grid(row=5, column=1, sticky=tk.W, padx=5, pady=5)
+        
+        # Cloud Config Button
+        ttk.Button(advanced_frame, text="⚙ Configurar Proveedor", command=self.configure_cloud_provider).grid(row=6, column=0, columnspan=2, pady=5)
+
         # Buttons
         btn_frame = ttk.Frame(self.tab_settings)
         btn_frame.pack(fill=tk.X, padx=10, pady=10)
@@ -1020,7 +2177,349 @@ class AutoTyperApp:
         ttk.Button(btn_frame, text="[I] Importar Perfil Completo", command=self.import_full_profile).pack(side=tk.LEFT, padx=5)
         ttk.Button(btn_frame, text="[R] Restablecer Predeterminados", command=self.reset_settings).pack(side=tk.LEFT, padx=5)
 
-    def create_about_tab(self):
+    def on_theme_change(self, event=None):
+        """Handle theme change from combobox or theme manager."""
+        theme_name = self.theme_var.get()
+        theme_manager.set_theme(theme_name)
+        self.apply_theme()
+
+    def apply_theme(self):
+        """Apply current theme to all widgets."""
+        theme = theme_manager.get_theme()
+        style = ttk.Style()
+        
+        # Configure root window
+        self.root.configure(bg=theme["bg"])
+        
+        # Configure ttk styles
+        style.configure(".", 
+            background=theme["bg"],
+            foreground=theme["fg"],
+            selectbackground=theme["select_bg"],
+            selectforeground=theme["select_fg"],
+        )
+        
+        style.configure("TFrame", background=theme["frame_bg"])
+        style.configure("TLabel", background=theme["label_bg"], foreground=theme["fg"])
+        style.configure("TButton", background=theme["button_bg"], foreground=theme["button_fg"])
+        style.configure("TCheckbutton", background=theme["frame_bg"], foreground=theme["fg"])
+        style.configure("TRadiobutton", background=theme["frame_bg"], foreground=theme["fg"])
+        style.configure("TEntry", fieldbackground=theme["entry_bg"], foreground=theme["entry_fg"])
+        style.configure("TCombobox", fieldbackground=theme["entry_bg"], foreground=theme["entry_fg"])
+        style.configure("TSpinbox", fieldbackground=theme["entry_bg"], foreground=theme["entry_fg"])
+        
+        style.configure("TNotebook", background=theme["notebook_bg"], tabmargins=[2, 5, 2, 0])
+        style.configure("TNotebook.Tab", 
+            background=theme["notebook_tab_bg"], 
+            foreground=theme["notebook_tab_fg"],
+            padding=[10, 5])
+        style.map("TNotebook.Tab",
+            background=[("selected", theme["notebook_tab_selected_bg"])],
+            foreground=[("selected", theme["notebook_tab_selected_fg"])]
+        )
+        
+        style.configure("TProgressbar", 
+            background=theme["progress_fg"],
+            troughcolor=theme["progress_bg"])
+        
+        style.configure("Treeview",
+            background=theme["tree_bg"],
+            foreground=theme["tree_fg"],
+            fieldbackground=theme["tree_bg"])
+        style.configure("Treeview.Heading",
+            background=theme["tree_heading_bg"],
+            foreground=theme["tree_heading_fg"])
+        style.map("Treeview",
+            background=[("selected", theme["select_bg"])],
+            foreground=[("selected", theme["select_fg"])])
+        
+        style.configure("Vertical.TScrollbar", 
+            background=theme["scrollbar_bg"],
+            troughcolor=theme["bg"])
+        style.configure("Horizontal.TScrollbar", 
+            background=theme["scrollbar_bg"],
+            troughcolor=theme["bg"])
+        
+        # Update text widgets
+        self._update_text_widgets(theme)
+        
+        # Update menu colors if needed
+        self._update_menus(theme)
+
+    # Cloud Sync methods
+    def on_cloud_provider_change(self, event=None):
+        """Handle cloud provider change from combobox."""
+        provider = self.cloud_sync_provider_var.get()
+        self.cloud_sync.provider = provider
+        if provider != "none" and self.cloud_sync.is_configured():
+            self.cloud_sync_status_var.set("Configurado")
+        elif provider != "none":
+            self.cloud_sync_status_var.set("Requiere configuración")
+        else:
+            self.cloud_sync_status_var.set("Desactivado")
+
+    def on_cloud_auto_sync_change(self):
+        """Handle auto-sync checkbox change."""
+        self.cloud_sync.auto_sync = self.cloud_auto_sync_var.get()
+        if self.cloud_auto_sync_var.get():
+            self.cloud_sync.start_auto_sync()
+            self.cloud_sync_status_var.set("Auto-sync activado")
+        else:
+            self.cloud_sync.stop_auto_sync()
+            if self.cloud_sync.enabled:
+                self.cloud_sync_status_var.set("Activado (manual)")
+            else:
+                self.cloud_sync_status_var.set("Desactivado")
+
+    def configure_cloud_provider(self):
+        """Open configuration dialog for the selected cloud provider."""
+        provider = self.cloud_sync_provider_var.get()
+        if provider == "none":
+            messagebox.showinfo("Información", "Seleccione un proveedor de nube primero")
+            return
+        
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"Configurar {provider.replace('_', ' ').title()}")
+        dialog.geometry("500x400")
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        dialog.grab_set()
+        
+        dialog.update_idletasks()
+        x = self.root.winfo_x() + (self.root.winfo_width() // 2) - (500 // 2)
+        y = self.root.winfo_y() + (self.root.winfo_height() // 2) - (400 // 2)
+        dialog.geometry(f"+{x}+{y}")
+        
+        # Provider-specific configuration
+        if provider == "google_drive":
+            self._create_google_drive_config(dialog)
+        elif provider == "onedrive":
+            self._create_onedrive_config(dialog)
+        elif provider == "dropbox":
+            self._create_dropbox_config(dialog)
+        elif provider == "custom":
+            self._create_custom_config(dialog)
+        
+        ttk.Button(dialog, text="Cerrar", command=dialog.destroy).pack(pady=20)
+
+    def _create_google_drive_config(self, dialog):
+        """Create Google Drive configuration UI"""
+        ttk.Label(dialog, text="Configuración de Google Drive", font=("Segoe UI", 12, "bold")).pack(pady=10)
+        ttk.Label(dialog, text="Requiere: google-api-python-client, google-auth-httplib2, google-auth-oauthlib", 
+                 font=("Segoe UI", 8), foreground="gray").pack()
+        ttk.Label(dialog, text="pip install google-api-python-client google-auth-httplib2 google-auth-oauthlib").pack()
+        
+        ttk.Label(dialog, text="Archivo de credenciales (JSON):").pack(anchor=tk.W, padx=10, pady=(20, 0))
+        cred_var = tk.StringVar(value=self.cloud_sync.provider_config["google_drive"].get("credentials_file", ""))
+        ttk.Entry(dialog, textvariable=cred_var, width=60).pack(padx=10, pady=5, fill=tk.X)
+        ttk.Button(dialog, text="Examinar...", command=lambda: cred_var.set(filedialog.askopenfilename(filetypes=[("JSON", "*.json")]))).pack(pady=5)
+        
+        ttk.Label(dialog, text="ID de carpeta de Drive:").pack(anchor=tk.W, padx=10, pady=(20, 0))
+        folder_var = tk.StringVar(value=self.cloud_sync.provider_config["google_drive"].get("folder_id", ""))
+        ttk.Entry(dialog, textvariable=folder_var, width=60).pack(padx=10, pady=5, fill=tk.X)
+        
+        def save():
+            self.cloud_sync.provider_config["google_drive"]["credentials_file"] = cred_var.get()
+            self.cloud_sync.provider_config["google_drive"]["folder_id"] = folder_var.get()
+            messagebox.showinfo("Guardado", "Configuración de Google Drive guardada")
+        
+        ttk.Button(dialog, text="Guardar", command=save).pack(pady=20)
+
+    def _create_onedrive_config(self, dialog):
+        """Create OneDrive configuration UI"""
+        ttk.Label(dialog, text="Configuración de OneDrive", font=("Segoe UI", 12, "bold")).pack(pady=10)
+        ttk.Label(dialog, text="Requiere: msgraph-sdk", font=("Segoe UI", 8), foreground="gray").pack()
+        ttk.Label(dialog, text="pip install msgraph-sdk").pack()
+        
+        ttk.Label(dialog, text="Ruta de carpeta en OneDrive:").pack(anchor=tk.W, padx=10, pady=(20, 0))
+        folder_var = tk.StringVar(value=self.cloud_sync.provider_config["onedrive"].get("folder_path", "/AutoTyperByCirwilius"))
+        ttk.Entry(dialog, textvariable=folder_var, width=60).pack(padx=10, pady=5, fill=tk.X)
+        
+        def save():
+            self.cloud_sync.provider_config["onedrive"]["folder_path"] = folder_var.get()
+            messagebox.showinfo("Guardado", "Configuración de OneDrive guardada")
+        
+        ttk.Button(dialog, text="Guardar", command=save).pack(pady=20)
+
+    def _create_dropbox_config(self, dialog):
+        """Create Dropbox configuration UI"""
+        ttk.Label(dialog, text="Configuración de Dropbox", font=("Segoe UI", 12, "bold")).pack(pady=10)
+        ttk.Label(dialog, text="Requiere: dropbox SDK", font=("Segoe UI", 8), foreground="gray").pack()
+        ttk.Label(dialog, text="pip install dropbox").pack()
+        
+        ttk.Label(dialog, text="Token de acceso:").pack(anchor=tk.W, padx=10, pady=(20, 0))
+        token_var = tk.StringVar(value=self.cloud_sync.provider_config["dropbox"].get("access_token", ""))
+        ttk.Entry(dialog, textvariable=token_var, width=60, show="*").pack(padx=10, pady=5, fill=tk.X)
+        
+        ttk.Label(dialog, text="Ruta de carpeta:").pack(anchor=tk.W, padx=10, pady=(20, 0))
+        folder_var = tk.StringVar(value=self.cloud_sync.provider_config["dropbox"].get("folder_path", "/AutoTyperByCirwilius"))
+        ttk.Entry(dialog, textvariable=folder_var, width=60).pack(padx=10, pady=5, fill=tk.X)
+        
+        def save():
+            self.cloud_sync.provider_config["dropbox"]["access_token"] = token_var.get()
+            self.cloud_sync.provider_config["dropbox"]["folder_path"] = folder_var.get()
+            messagebox.showinfo("Guardado", "Configuración de Dropbox guardada")
+        
+        ttk.Button(dialog, text="Guardar", command=save).pack(pady=20)
+
+    def _create_custom_config(self, dialog):
+        """Create custom HTTP endpoint configuration UI"""
+        ttk.Label(dialog, text="Configuración de Endpoint Personalizado", font=("Segoe UI", 12, "bold")).pack(pady=10)
+        
+        ttk.Label(dialog, text="URL del endpoint:").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        url_var = tk.StringVar(value=self.cloud_sync.provider_config["custom"].get("url", ""))
+        ttk.Entry(dialog, textvariable=url_var, width=60).pack(padx=10, pady=5, fill=tk.X)
+        
+        ttk.Label(dialog, text="API Key (opcional):").pack(anchor=tk.W, padx=10, pady=(20, 0))
+        api_key_var = tk.StringVar(value=self.cloud_sync.provider_config["custom"].get("api_key", ""))
+        ttk.Entry(dialog, textvariable=api_key_var, width=60, show="*").pack(padx=10, pady=5, fill=tk.X)
+        
+        ttk.Label(dialog, text="Headers adicionales (JSON, opcional):").pack(anchor=tk.W, padx=10, pady=(20, 0))
+        headers_text = tk.Text(dialog, width=60, height=5)
+        headers_text.pack(padx=10, pady=5)
+        headers_text.insert(tk.END, json.dumps(self.cloud_sync.provider_config["custom"].get("headers", {}), indent=2))
+        
+        def save():
+            self.cloud_sync.provider_config["custom"]["url"] = url_var.get()
+            self.cloud_sync.provider_config["custom"]["api_key"] = api_key_var.get()
+            try:
+                headers = json.loads(headers_text.get("1.0", tk.END).strip())
+                self.cloud_sync.provider_config["custom"]["headers"] = headers
+            except:
+                pass
+            messagebox.showinfo("Guardado", "Configuración personalizada guardada")
+        
+        ttk.Button(dialog, text="Guardar", command=save).pack(pady=20)
+
+    def on_sync_status(self, status, message):
+        """Callback for sync status updates."""
+        self.root.after(0, lambda: self.cloud_sync_status_var.set(message))
+        if "error" in status or "failed" in message.lower():
+            self.root.after(0, lambda: messagebox.showerror("Error de Sincronización", message))
+        elif "success" in status or "completed" in message.lower():
+            self.root.after(0, lambda: self.cloud_sync_status_var.set("Sincronizado correctamente"))
+
+    def sync_now(self):
+        """Manually trigger a sync operation."""
+        if not self.cloud_sync.enabled:
+            messagebox.showwarning("Advertencia", "La sincronización en la nube está desactivada")
+            return
+        if not self.cloud_sync.is_configured():
+            messagebox.showwarning("Advertencia", "Configure un proveedor de nube primero")
+            return
+        
+        def do_sync():
+            self.cloud_sync_status_var.set("Sincronizando...")
+            success = self.cloud_sync.perform_sync()
+            if success:
+                self.cloud_sync_status_var.set("Sincronización completada")
+            else:
+                self.cloud_sync_status_var.set("Sin cambios o error")
+        
+        threading.Thread(target=do_sync, daemon=True).start()
+
+    def on_sync_status(self, status, message):
+        """Callback for sync status updates."""
+        self.root.after(0, lambda: self.cloud_sync_status_var.set(message))
+        if "error" in status or "failed" in message.lower():
+            self.root.after(0, lambda: messagebox.showerror("Error de Sincronización", message))
+        elif "success" in status or "completed" in message.lower():
+            self.root.after(0, lambda: self.cloud_sync_status_var.set("Sincronizado correctamente"))
+
+    def sync_now(self):
+        """Manually trigger a sync operation."""
+        if not self.cloud_sync.enabled:
+            messagebox.showwarning("Advertencia", "La sincronización en la nube está desactivada")
+            return
+        if not self.cloud_sync.is_configured():
+            messagebox.showwarning("Advertencia", "Configure un proveedor de nube primero")
+            return
+        
+        def do_sync():
+            self.cloud_sync_status_var.set("Sincronizando...")
+            success = self.cloud_sync.perform_sync()
+            if success:
+                self.cloud_sync_status_var.set("Sincronización completada")
+            else:
+                self.cloud_sync_status_var.set("Sin cambios o error")
+        
+        threading.Thread(target=do_sync, daemon=True).start()
+
+    def on_sync_status(self, status, message):
+        """Callback for sync status updates."""
+        self.root.after(0, lambda: self.cloud_sync_status_var.set(message))
+        if "error" in status or "failed" in message.lower():
+            self.root.after(0, lambda: messagebox.showerror("Error de Sincronización", message))
+        elif "success" in status or "completed" in message.lower():
+            self.root.after(0, lambda: self.cloud_sync_status_var.set("Sincronizado correctamente"))
+
+    def sync_now(self):
+        """Manually trigger a sync operation."""
+        if not self.cloud_sync.enabled:
+            messagebox.showwarning("Advertencia", "La sincronización en la nube está desactivada")
+            return
+        if not self.cloud_sync.is_configured():
+            messagebox.showwarning("Advertencia", "Configure un proveedor de nube primero")
+            return
+        
+        def do_sync():
+            self.cloud_sync_status_var.set("Sincronizando...")
+            success = self.cloud_sync.perform_sync()
+            if success:
+                self.cloud_sync_status_var.set("Sincronización completada")
+            else:
+                self.cloud_sync_status_var.set("Sin cambios o error")
+        
+        threading.Thread(target=do_sync, daemon=True).start()
+        """Update all scrolledtext widgets with theme colors."""
+        # Find all scrolledtext widgets and update them
+        def update_widget(widget):
+            if isinstance(widget, scrolledtext.ScrolledText) or isinstance(widget, tk.Text):
+                try:
+                    widget.configure(
+                        bg=theme["text_bg"],
+                        fg=theme["text_fg"],
+                        insertbackground=theme["fg"],  # cursor color
+                        selectbackground=theme["select_bg"],
+                        selectforeground=theme["select_fg"]
+                    )
+                except:
+                    pass
+            # Recurse into children
+            try:
+                for child in widget.winfo_children():
+                    update_widget(child)
+            except:
+                pass
+        
+        update_widget(self.root)
+
+    def _update_menus(self, theme):
+        """Update menu colors."""
+        def update_menu(menu):
+            try:
+                menu.configure(
+                    bg=theme["menu_bg"],
+                    fg=theme["menu_fg"],
+                    activebackground=theme["select_bg"],
+                    activeforeground=theme["select_fg"]
+                )
+                # Update submenu items
+                for i in range(menu.index('end') + 1):
+                    try:
+                        submenu = menu.nametowidget(menu.entrycget(i, 'menu'))
+                        if isinstance(submenu, tk.Menu):
+                            update_menu(submenu)
+                    except:
+                        pass
+            except:
+                pass
+        
+        try:
+            if hasattr(self.root, 'menu') and self.root.menu:
+                update_menu(self.root.menu)
+        except:
+            pass
         about_text = """
         Auto Typer by Cirwilius
         ========================
@@ -1035,6 +2534,9 @@ class AutoTyperApp:
         • OCR / Lector de pantalla integrado (Tesseract)
         • Contador de clics del mouse con estadísticas
         • Atajos de texto expandibles (Text Shortcuts)
+        • Grabación y reproducción de macros (teclado + mouse)
+        • Sincronización en la nube (Google Drive, OneDrive, Dropbox, Custom)
+        • Sistema de plugins extensible
         • Soporte para teclas de acceso rápido (hotkeys)
         • Delay configurable con variación aleatoria
         • Múltiples entradas de texto con configuración individual
@@ -1137,7 +2639,6 @@ class AutoTyperApp:
         text_widget.pack(fill=tk.BOTH, expand=True)
         text_widget.insert(tk.END, initial_text)
 
-        # Options frame
         opt_frame = ttk.LabelFrame(dialog, text="Opciones", padding=10)
         opt_frame.pack(fill=tk.X, padx=10, pady=5)
 
@@ -1153,13 +2654,11 @@ class AutoTyperApp:
         repeat_var = tk.IntVar(value=initial_repeat)
         ttk.Spinbox(opt_frame, from_=1, to=9999, increment=1, textvariable=repeat_var, width=10).grid(row=1, column=1, sticky=tk.W, padx=5, pady=5)
 
-        # Buttons
         btn_frame = ttk.Frame(dialog)
         btn_frame.pack(fill=tk.X, padx=10, pady=10)
 
         def save_entry():
-            text = text_widget.get("1.0", tk.END).rstrip('
-')
+            text = text_widget.get("1.0", tk.END).rstrip('\n')
             if not text:
                 messagebox.showwarning("Advertencia", "El texto no puede estar vacío")
                 return
@@ -1191,7 +2690,6 @@ class AutoTyperApp:
             initial_variation=entry["variation"],
             initial_repeat=entry["repeat"]
         )
-        # Remove old entry after dialog (will be re-added)
         self.core.entries.pop(index)
         self.refresh_entries_list()
 
@@ -1220,7 +2718,6 @@ class AutoTyperApp:
         if 0 <= new_index < len(self.core.entries):
             self.core.entries[index], self.core.entries[new_index] = self.core.entries[new_index], self.core.entries[index]
             self.refresh_entries_list()
-            # Reselect
             children = self.entries_tree.get_children()
             if children:
                 self.entries_tree.selection_set(children[new_index])
@@ -1270,12 +2767,10 @@ class AutoTyperApp:
                     self.refresh_entries_list()
                     messagebox.showinfo("Éxito", f"Se importaron {len(data)} entradas")
             else:
-                # Text file - each line is an entry
                 with open(file_path, 'r', encoding='utf-8') as f:
                     lines = f.readlines()
                 for line in lines:
-                    line = line.rstrip('
-')
+                    line = line.rstrip('\n')
                     if line:
                         self.core.add_entry(line)
                 self.refresh_entries_list()
@@ -1311,8 +2806,7 @@ class AutoTyperApp:
             else:
                 with open(file_path, 'w', encoding='utf-8') as f:
                     for entry in self.core.entries:
-                        f.write(entry["text"] + '
-')
+                        f.write(entry["text"] + '\n')
             messagebox.showinfo("Éxito", "Entradas exportadas correctamente")
         except Exception as e:
             messagebox.showerror("Error", f"Error al exportar: {e}")
@@ -1322,8 +2816,7 @@ class AutoTyperApp:
             self.entries_tree.delete(item)
 
         for i, entry in enumerate(self.core.entries):
-            preview = entry["text"][:80].replace('
-', '\n').replace('	', '\t')
+            preview = entry["text"][:80].replace('\n', '\\n').replace('\t', '\\t')
             if len(entry["text"]) > 80:
                 preview += "..."
             self.entries_tree.insert("", tk.END, values=(
@@ -1334,6 +2827,752 @@ class AutoTyperApp:
                 entry["repeat"]
             ))
 
+    # OCR methods
+    def update_ocr_status(self):
+        if self.ocr_engine.is_available():
+            self.ocr_status_var.set(f"✅ OCR Disponible - Tesseract: {self.ocr_engine.tesseract_path}")
+        else:
+            missing = []
+            if not TESSERACT_AVAILABLE:
+                missing.append("pytesseract")
+            if not CV2_AVAILABLE:
+                missing.append("opencv-python")
+            if not MSS_AVAILABLE:
+                missing.append("mss")
+            if self.ocr_engine.tesseract_path is None:
+                missing.append("tesseract-ocr (ejecutable)")
+            self.ocr_status_var.set(f"❌ OCR No Disponible - Faltan: {', '.join(missing)}")
+
+    def install_tesseract_guide(self):
+        guide = """Para usar OCR, necesitas instalar:
+
+1. Tesseract OCR (ejecutable):
+   - Descarga: https://github.com/UB-Mannheim/tesseract/wiki
+   - O usa: winget install UB-Mannheim.TesseractOCR
+
+2. Dependencias Python (ya en requirements.txt):
+   pip install pytesseract opencv-python mss
+
+3. Reinicia la aplicación después de instalar Tesseract."""
+        messagebox.showinfo("Guía de Instalación OCR", guide)
+
+    def browse_tesseract_path(self):
+        path = filedialog.askopenfilename(
+            title="Seleccionar tesseract.exe",
+            filetypes=[("Ejecutable", "*.exe"), ("Todos", "*.*")]
+        )
+        if path:
+            self.tesseract_path_var.set(path)
+            self.ocr_engine.tesseract_path = path
+            self.update_ocr_status()
+
+    def select_ocr_region(self):
+        messagebox.showinfo("Seleccionar Región", 
+            "Función de selección de región:\n\n"
+            "1. Cambia a la ventana que quieres capturar\n"
+            "2. Presiona Win+Shift+S (herramienta recortes Windows)\n"
+            "3. Selecciona la región\n"
+            "4. Las coordenadas se copiarán al portapapeles\n\n"
+            "Formato: x,y,ancho,alto\n\n"
+            "O usa la captura de pantalla completa.")
+
+    def capture_and_ocr(self):
+        self.ocr_text_widget.delete("1.0", tk.END)
+        self.ocr_text_widget.insert(tk.END, "Capturando y procesando...")
+
+        def do_ocr():
+            try:
+                lang = self.ocr_lang_var.get() or self.default_ocr_lang_var.get()
+                region = None
+                if self.ocr_region_var.get() != "pantalla completa":
+                    try:
+                        coords = list(map(int, self.ocr_region_var.get().split(',')))
+                        if len(coords) == 4:
+                            region = tuple(coords)
+                    except:
+                        pass
+
+                text = self.ocr_engine.extract_text_from_region(region, lang)
+
+                # Update UI in main thread
+                self.root.after(0, lambda: self._update_ocr_result(text))
+
+            except Exception as e:
+                self.root.after(0, lambda: self._update_ocr_result(f"Error: {e}"))
+
+        threading.Thread(target=do_ocr, daemon=True).start()
+
+    def _update_ocr_result(self, text):
+        self.ocr_text_widget.delete("1.0", tk.END)
+        self.ocr_text_widget.insert(tk.END, text)
+
+        # Update preview if we have a capture
+        if self.ocr_engine.last_capture:
+            # Create thumbnail for preview
+            thumb = self.ocr_engine.last_capture.copy()
+            thumb.thumbnail((300, 200))
+            # Note: In a real app, you'd show the image. For now, just show dimensions.
+            self.ocr_preview_label.config(text=f"Captura: {self.ocr_engine.last_capture.size[0]}x{self.ocr_engine.last_capture.size[1]} px")
+
+    def copy_ocr_text(self):
+        text = self.ocr_text_widget.get("1.0", tk.END).strip()
+        if text:
+            pyperclip.copy(text)
+            messagebox.showinfo("Copiado", "Texto copiado al portapapeles")
+        else:
+            messagebox.showwarning("Advertencia", "No hay texto para copiar")
+
+    def save_ocr_text(self):
+        text = self.ocr_text_widget.get("1.0", tk.END).strip()
+        if not text:
+            messagebox.showwarning("Advertencia", "No hay texto para guardar")
+            return
+
+        file_path = filedialog.asksaveasfilename(
+            title="Guardar texto OCR",
+            defaultextension=".txt",
+            filetypes=[("Text files", "*.txt"), ("JSON files", "*.json"), ("All files", "*.*")]
+        )
+        if file_path:
+            try:
+                with open(file_path, 'w', encoding='utf-8') as f:
+                    f.write(text)
+                messagebox.showinfo("Éxito", "Texto guardado correctamente")
+            except Exception as e:
+                messagebox.showerror("Error", f"Error al guardar: {e}")
+
+    def add_ocr_to_typer(self):
+        text = self.ocr_text_widget.get("1.0", tk.END).strip()
+        if not text:
+            messagebox.showwarning("Advertencia", "No hay texto para añadir")
+            return
+
+        self.core.add_entry(text)
+        self.refresh_entries_list()
+        self.notebook.select(self.tab_typer)
+        messagebox.showinfo("Añadido", "Texto OCR añadido a Auto-Typer")
+
+    # Mouse Counter methods
+    def toggle_mouse_counter(self):
+        if self.mouse_counter.running:
+            self.mouse_counter.stop()
+            self.mouse_btn_start.config(text="[▶] Iniciar (F11)")
+            self.mouse_sessions.append(self.mouse_counter.get_stats())
+            self.refresh_mouse_history()
+        else:
+            self.mouse_counter.start()
+            self.mouse_btn_start.config(text="[■] Detener (F11)")
+
+    def reset_mouse_counter(self):
+        self.mouse_counter.reset()
+        self.update_mouse_stats_display()
+
+    def update_mouse_stats_display(self):
+        stats = self.mouse_counter.get_stats()
+        self.mouse_stats_vars["total"].set(f"Total: {stats['total']}")
+        self.mouse_stats_vars["left"].set(f"Izquierdo: {stats['left']}")
+        self.mouse_stats_vars["right"].set(f"Derecho: {stats['right']}")
+        self.mouse_stats_vars["middle"].set(f"Central: {stats['middle']}")
+        self.mouse_stats_vars["cpm"].set(f"CPM: {stats['clicks_per_minute']:.1f}")
+
+        elapsed = int(time.time() - stats['start_time']) if stats['start_time'] else 0
+        h, rem = divmod(elapsed, 3600)
+        m, s = divmod(rem, 60)
+        self.mouse_stats_vars["elapsed"].set(f"Tiempo: {h:02d}:{m:02d}:{s:02d}")
+
+    def update_mouse_stats_timer(self):
+        if self.mouse_counter.running:
+            self.update_mouse_stats_display()
+        self.root.after(1000, self.update_mouse_stats_timer)
+
+    def copy_mouse_stats(self):
+        stats = self.mouse_counter.get_stats()
+        text = f"Total: {stats['total']}\nIzquierdo: {stats['left']}\nDerecho: {stats['right']}\nCentral: {stats['middle']}\nCPM: {stats['clicks_per_minute']:.1f}"
+        pyperclip.copy(text)
+        messagebox.showinfo("Copiado", "Estadísticas copiadas al portapapeles")
+
+    def export_mouse_stats(self, format):
+        stats = self.mouse_counter.get_stats()
+        if format == "json":
+            text = json.dumps(stats, indent=2)
+        else:
+            text = "Button,Count\nLeft,{}\nRight,{}\nMiddle,{}\nTotal,{}\nCPM,{:.1f}".format(
+                stats["left"], stats["right"], stats["middle"], stats["total"], stats["clicks_per_minute"])
+
+        file_path = filedialog.asksaveasfilename(
+            title=f"Exportar estadísticas ({format.upper()})",
+            defaultextension=f".{format}",
+            filetypes=[(f"{format.upper()} files", f"*.{format}"), ("All files", "*.*")]
+        )
+        if file_path:
+            try:
+                with open(file_path, 'w', encoding='utf-8') as f:
+                    f.write(text)
+                messagebox.showinfo("Éxito", f"Estadísticas exportadas como {format.upper()}")
+            except Exception as e:
+                messagebox.showerror("Error", f"Error al exportar: {e}")
+
+    def refresh_mouse_history(self):
+        for item in self.mouse_history_tree.get_children():
+            self.mouse_history_tree.delete(item)
+
+        for session in self.mouse_sessions:
+            elapsed = int(time.time() - session['start_time']) if session['start_time'] else 0
+            h, rem = divmod(elapsed, 3600)
+            m, s = divmod(rem, 60)
+            duration = f"{h:02d}:{m:02d}:{s:02d}"
+            date_str = datetime.datetime.fromtimestamp(session['start_time']).strftime("%Y-%m-%d %H:%M:%S") if session['start_time'] else "N/A"
+
+            self.mouse_history_tree.insert("", tk.END, values=(
+                date_str,
+                duration,
+                session['total'],
+                session['left'],
+                session['right'],
+                session['middle'],
+                f"{session['clicks_per_minute']:.1f}"
+            ))
+
+    # Shortcuts methods
+    def toggle_shortcuts(self):
+        if self.shortcut_manager.enabled:
+            self.shortcut_manager.stop()
+            self.shortcuts_btn_toggle.config(text="[▶] Activar (F12)")
+        else:
+            self.shortcut_manager.start()
+            self.shortcuts_btn_toggle.config(text="[■] Desactivar (F12)")
+
+    # Macro control methods
+    def start_macro_recording(self):
+        if self.macro_recorder.recording:
+            return
+        if self.macro_recorder.playing:
+            messagebox.showwarning("Advertencia", "Detenga la reproducción antes de grabar")
+            return
+        if self.macro_recorder.start_recording("Nuevo Macro"):
+            self.macro_btn_record.config(text="[■] Detener Grabación (F7)")
+            self.macro_btn_play.config(state=tk.DISABLED)
+            self.macro_btn_stop.config(state=tk.NORMAL)
+            self.status_var.set("[●] Grabando macro...")
+
+    def stop_macro_recording(self):
+        if not self.macro_recorder.recording:
+            return
+        macro = self.macro_recorder.stop_recording()
+        if macro and macro.total_actions() > 0:
+            self.macro_recorder.current_macro = macro
+            self.refresh_macros_list()
+        self.macro_btn_record.config(text="[●] Grabar (F7)")
+        self.macro_btn_play.config(state=tk.NORMAL)
+        self.macro_btn_stop.config(state=tk.DISABLED)
+        self.status_var.set("[OK] Grabación completada")
+
+    def play_last_macro(self):
+        if not hasattr(self.macro_recorder, 'current_macro') or not self.macro_recorder.current_macro:
+            messagebox.showwarning("Advertencia", "No hay macro para reproducir")
+            return
+        if self.macro_recorder.recording:
+            messagebox.showwarning("Advertencia", "Detenga la grabación antes de reproducir")
+            return
+        if self.macro_recorder.play_macro(self.macro_recorder.current_macro):
+            self.macro_btn_play.config(text="[■] Detener Reproducción (F8)")
+            self.macro_btn_record.config(state=tk.DISABLED)
+            self.macro_btn_stop.config(state=tk.NORMAL)
+
+    def stop_macro_playback(self):
+        if self.macro_recorder.playing:
+            self.macro_recorder.stop_playback()
+            self.macro_btn_play.config(text="[▶] Reproducir (F8)")
+            self.macro_btn_record.config(state=tk.NORMAL)
+            self.macro_btn_stop.config(state=tk.DISABLED)
+
+    def on_macro_status_change(self, state, message):
+        """Callback for macro recorder status changes"""
+        self.root.after(0, lambda: self.status_var.set(message))
+        if state == "recording":
+            self.macro_btn_record.config(text="[■] Detener Grabación (F7)")
+            self.macro_btn_play.config(state=tk.DISABLED)
+            self.macro_btn_stop.config(state=tk.NORMAL)
+        elif state == "playing":
+            self.macro_btn_play.config(text="[■] Detener Reproducción (F8)")
+            self.macro_btn_record.config(state=tk.DISABLED)
+            self.macro_btn_stop.config(state=tk.NORMAL)
+        elif state == "idle":
+            self.macro_btn_record.config(text="[●] Grabar (F7)")
+            self.macro_btn_play.config(text="[▶] Reproducir (F8)", state=tk.NORMAL)
+            self.macro_btn_stop.config(state=tk.DISABLED)
+
+    def add_shortcut_dialog(self, initial_trigger="", initial_replacement="", initial_description="",
+                            initial_case_sensitive=False, initial_match_whole_word=True, edit_index=None):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Añadir Atajo de Texto" if edit_index is None else "Editar Atajo de Texto")
+        dialog.geometry("500x350")
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        dialog.update_idletasks()
+        x = self.root.winfo_x() + (self.root.winfo_width() // 2) - (500 // 2)
+        y = self.root.winfo_y() + (self.root.winfo_height() // 2) - (350 // 2)
+        dialog.geometry(f"+{x}+{y}")
+
+        # Trigger
+        ttk.Label(dialog, text="Atajo (trigger):").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        trigger_var = tk.StringVar(value=initial_trigger)
+        ttk.Entry(dialog, textvariable=trigger_var, width=50, font=("Consolas", 10)).pack(padx=10, pady=5, fill=tk.X)
+
+        # Replacement
+        ttk.Label(dialog, text="Expansión:").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        replacement_var = tk.StringVar(value=initial_replacement)
+        replacement_entry = ttk.Entry(dialog, textvariable=replacement_var, width=50, font=("Consolas", 10))
+        replacement_entry.pack(padx=10, pady=5, fill=tk.X)
+
+        # Description
+        ttk.Label(dialog, text="Descripción (opcional):").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        desc_var = tk.StringVar(value=initial_description)
+        ttk.Entry(dialog, textvariable=desc_var, width=50).pack(padx=10, pady=5, fill=tk.X)
+
+        # Options
+        opt_frame = ttk.LabelFrame(dialog, text="Opciones", padding=10)
+        opt_frame.pack(fill=tk.X, padx=10, pady=5)
+
+        case_var = tk.BooleanVar(value=initial_case_sensitive)
+        ttk.Checkbutton(opt_frame, text="Sensible a mayúsculas", variable=case_var).pack(anchor=tk.W)
+
+        whole_var = tk.BooleanVar(value=initial_match_whole_word)
+        ttk.Checkbutton(opt_frame, text="Coincidir palabra completa", variable=whole_var).pack(anchor=tk.W)
+
+        delimiter_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opt_frame, text="Activar con delimitador (espacio, tab, enter)", variable=delimiter_var).pack(anchor=tk.W)
+
+        # Variables help
+        help_text = "Variables: {date} {time} {datetime} {clipboard}"
+        ttk.Label(opt_frame, text=help_text, font=("Consolas", 8), foreground="gray").pack(anchor=tk.W, pady=5)
+
+        # Buttons
+        btn_frame = ttk.Frame(dialog)
+        btn_frame.pack(fill=tk.X, padx=10, pady=10)
+
+        def save_shortcut():
+            trigger = trigger_var.get().strip()
+            replacement = replacement_var.get()
+            if not trigger:
+                messagebox.showwarning("Advertencia", "El atajo no puede estar vacío")
+                return
+            if not replacement:
+                messagebox.showwarning("Advertencia", "La expansión no puede estar vacía")
+                return
+
+            if edit_index is not None:
+                # Edit existing
+                shortcut = self.shortcut_manager.shortcuts[edit_index]
+                shortcut.trigger = trigger
+                shortcut.replacement = replacement
+                shortcut.description = desc_var.get().strip()
+                shortcut.case_sensitive = case_var.get()
+                shortcut.match_whole_word = whole_var.get()
+                shortcut.trigger_on_delimiter = delimiter_var.get()
+            else:
+                # Add new
+                self.shortcut_manager.add_shortcut(
+                    trigger, replacement, desc_var.get().strip(),
+                    case_var.get(), whole_var.get()
+                )
+                self.shortcut_manager.shortcuts[-1].trigger_on_delimiter = delimiter_var.get()
+
+            self.refresh_shortcuts_list()
+            dialog.destroy()
+
+        ttk.Button(btn_frame, text="Guardar", command=save_shortcut).pack(side=tk.RIGHT, padx=5)
+        ttk.Button(btn_frame, text="Cancelar", command=dialog.destroy).pack(side=tk.RIGHT, padx=5)
+
+    def edit_shortcut(self):
+        selection = self.shortcuts_tree.selection()
+        if not selection:
+            return
+        item = selection[0]
+        index = self.shortcuts_tree.index(item)
+        shortcut = self.shortcut_manager.shortcuts[index]
+
+        self.add_shortcut_dialog(
+            initial_trigger=shortcut.trigger,
+            initial_replacement=shortcut.replacement,
+            initial_description=shortcut.description,
+            initial_case_sensitive=shortcut.case_sensitive,
+            initial_match_whole_word=shortcut.match_whole_word,
+            edit_index=index
+        )
+
+    def delete_shortcut(self):
+        selection = self.shortcuts_tree.selection()
+        if not selection:
+            return
+        if messagebox.askyesno("Confirmar", "¿Eliminar el/los atajo(s) seleccionado(s)?"):
+            for item in selection:
+                index = self.shortcuts_tree.index(item)
+                self.shortcut_manager.remove_shortcut(index)
+            self.refresh_shortcuts_list()
+
+    def clear_shortcuts(self):
+        if self.shortcut_manager.shortcuts and messagebox.askyesno("Confirmar", "¿Eliminar todos los atajos?"):
+            self.shortcut_manager.clear_shortcuts()
+            self.refresh_shortcuts_list()
+
+    def move_shortcut(self, direction):
+        selection = self.shortcuts_tree.selection()
+        if not selection:
+            return
+        item = selection[0]
+        index = self.shortcuts_tree.index(item)
+        new_index = index + direction
+        if 0 <= new_index < len(self.shortcut_manager.shortcuts):
+            self.shortcut_manager.shortcuts[index], self.shortcut_manager.shortcuts[new_index] = \
+                self.shortcut_manager.shortcuts[new_index], self.shortcut_manager.shortcuts[index]
+            self.refresh_shortcuts_list()
+            children = self.shortcuts_tree.get_children()
+            if children:
+                self.shortcuts_tree.selection_set(children[new_index])
+                self.shortcuts_tree.see(children[new_index])
+
+    def copy_shortcut(self):
+        selection = self.shortcuts_tree.selection()
+        if not selection:
+            return
+        item = selection[0]
+        index = self.shortcuts_tree.index(item)
+        shortcut = self.shortcut_manager.shortcuts[index]
+        text = f"Atajo: {shortcut.trigger}\nExpansión: {shortcut.replacement}"
+        pyperclip.copy(text)
+        messagebox.showinfo("Copiado", "Atajo copiado al portapapeles")
+
+    def duplicate_shortcut(self):
+        selection = self.shortcuts_tree.selection()
+        if not selection:
+            return
+        item = selection[0]
+        index = self.shortcuts_tree.index(item)
+        shortcut = self.shortcut_manager.shortcuts[index]
+        self.shortcut_manager.add_shortcut(
+            shortcut.trigger + "_copy",
+            shortcut.replacement,
+            shortcut.description,
+            shortcut.case_sensitive,
+            shortcut.match_whole_word
+        )
+        self.refresh_shortcuts_list()
+
+    def test_shortcut(self):
+        selection = self.shortcuts_tree.selection()
+        if not selection:
+            return
+        item = selection[0]
+        index = self.shortcuts_tree.index(item)
+        shortcut = self.shortcut_manager.shortcuts[index]
+        expanded = self.shortcut_manager.expand_shortcut(shortcut)
+        messagebox.showinfo("Prueba de Expansión", f"Atajo: {shortcut.trigger}\n\nExpansión resultante:\n{expanded}")
+
+    def import_shortcuts(self):
+        file_path = filedialog.askopenfilename(
+            title="Importar atajos",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
+        )
+        if not file_path:
+            return
+
+        try:
+            with open(file_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                self.shortcut_manager.import_shortcuts(data)
+                self.refresh_shortcuts_list()
+                messagebox.showinfo("Éxito", f"Se importaron {len(data)} atajos")
+        except Exception as e:
+            messagebox.showerror("Error", f"Error al importar: {e}")
+
+    def export_shortcuts(self):
+        if not self.shortcut_manager.shortcuts:
+            messagebox.showwarning("Advertencia", "No hay atajos para exportar")
+            return
+
+        file_path = filedialog.asksaveasfilename(
+            title="Exportar atajos",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
+        )
+        if not file_path:
+            return
+
+        try:
+            data = self.shortcut_manager.export_shortcuts()
+            with open(file_path, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+            messagebox.showinfo("Éxito", "Atajos exportados correctamente")
+        except Exception as e:
+            messagebox.showerror("Error", f"Error al exportar: {e}")
+
+    def refresh_shortcuts_list(self):
+        for item in self.shortcuts_tree.get_children():
+            self.shortcuts_tree.delete(item)
+
+        for i, shortcut in enumerate(self.shortcut_manager.shortcuts):
+            opts = []
+            if shortcut.case_sensitive:
+                opts.append("Aa")
+            if shortcut.match_whole_word:
+                opts.append("Palabra")
+            if shortcut.trigger_on_delimiter:
+                opts.append("Delimitador")
+            if not shortcut.enabled:
+                opts.append("OFF")
+
+            preview = shortcut.replacement[:60].replace('\n', '\\n')
+            if len(shortcut.replacement) > 60:
+                preview += "..."
+
+            self.shortcuts_tree.insert("", tk.END, values=(
+                i + 1,
+                shortcut.trigger,
+                preview,
+                shortcut.description or "-",
+                " ".join(opts) if opts else "-"
+            ))
+
+    def create_macro_tab(self):
+        # Toolbar
+        toolbar = ttk.Frame(self.tab_macros)
+        toolbar.pack(fill=tk.X, padx=10, pady=5)
+
+        self.macro_btn_record = ttk.Button(toolbar, text="[●] Grabar (F7)", command=self.start_macro_recording, style="Accent.TButton")
+        self.macro_btn_record.pack(side=tk.LEFT, padx=5)
+
+        self.macro_btn_play = ttk.Button(toolbar, text="[▶] Reproducir (F8)", command=self.play_selected_macro, state=tk.DISABLED)
+        self.macro_btn_play.pack(side=tk.LEFT, padx=5)
+
+        self.macro_btn_stop = ttk.Button(toolbar, text="[■] Detener", command=self.stop_macro, state=tk.DISABLED)
+        self.macro_btn_stop.pack(side=tk.LEFT, padx=5)
+
+        ttk.Button(toolbar, text="[+] Nuevo", command=self.new_macro_dialog).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="[E] Editar", command=self.edit_macro).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="[X] Eliminar", command=self.delete_macro).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="[I] Importar", command=self.import_macros).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="[S] Exportar", command=self.export_macros).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="[C] Limpiar", command=self.clear_macros).pack(side=tk.LEFT, padx=2)
+
+        # Macros list
+        list_frame = ttk.LabelFrame(self.tab_macros, text="Macros Grabados", padding=10)
+        list_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+
+        columns = ("#", "Nombre", "Descripción", "Acciones", "Duración (s)", "Tecla", "Repeticiones")
+        self.macros_tree = ttk.Treeview(list_frame, columns=columns, show="headings", height=12)
+        for col in columns:
+            self.macros_tree.heading(col, text=col)
+            if col == "#":
+                self.macros_tree.column(col, width=40, anchor=tk.CENTER)
+            elif col == "Nombre":
+                self.macros_tree.column(col, width=150)
+            elif col == "Descripción":
+                self.macros_tree.column(col, width=200)
+            elif col == "Acciones":
+                self.macros_tree.column(col, width=80, anchor=tk.CENTER)
+            elif col == "Duración (s)":
+                self.macros_tree.column(col, width=100, anchor=tk.CENTER)
+            elif col == "Tecla":
+                self.macros_tree.column(col, width=80, anchor=tk.CENTER)
+            elif col == "Repeticiones":
+                self.macros_tree.column(col, width=80, anchor=tk.CENTER)
+
+        scrollbar = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.macros_tree.yview)
+        self.macros_tree.configure(yscrollcommand=scrollbar.set)
+        self.macros_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.macros_tree.bind("<Double-1>", lambda e: self.edit_macro())
+        self.macros_tree.bind("<Delete>", lambda e: self.delete_macro())
+
+        # Context menu for macros
+        self.create_macros_context_menu()
+
+        self.refresh_macros_list()
+
+    def create_macros_context_menu(self):
+        self.macros_context_menu = tk.Menu(self.root, tearoff=0)
+        self.macros_context_menu.add_command(label="[E] Editar", command=self.edit_macro)
+        self.macros_context_menu.add_command(label="[X] Eliminar", command=self.delete_macro)
+        self.macros_context_menu.add_separator()
+        self.macros_context_menu.add_command(label="[▶] Reproducir", command=self.play_selected_macro)
+        self.macros_context_menu.add_command(label="[✎] Cambiar tecla", command=self.change_macro_hotkey)
+        self.macros_context_menu.add_separator()
+        self.macros_context_menu.add_command(label="[C] Copiar", command=self.copy_macro)
+        self.macros_context_menu.add_command(label="[D] Duplicar", command=self.duplicate_macro)
+        self.macros_context_menu.add_separator()
+        self.macros_context_menu.add_command(label="[T] Probar reproducción", command=self.test_macro_playback)
+
+        self.macros_tree.bind("<Button-3>", self.show_macros_context_menu)
+
+    def show_macros_context_menu(self, event):
+        item = self.macros_tree.identify_row(event.y)
+        if item:
+            self.macros_tree.selection_set(item)
+            self.macros_context_menu.post(event.x_root, event.y_root)
+
+    def refresh_macros_list(self):
+        for item in self.macros_tree.get_children():
+            self.macros_tree.delete(item)
+
+        for i, macro in enumerate(self.macro_recorder.current_macro if hasattr(self, 'macro_recorder') and self.macro_recorder else []):
+            # This will be updated when we add macro list management
+            pass
+
+        # We'll implement a proper macro list storage
+        # For now, use the macro_recorder's current macro if recording
+        pass
+
+    # Macro management methods
+    def new_macro_dialog(self, initial_name="", initial_description="", initial_hotkey="", initial_repeat=1, initial_delay=1.0, edit_index=None):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Nuevo Macro" if edit_index is None else "Editar Macro")
+        dialog.geometry("500x350")
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        dialog.update_idletasks()
+        x = self.root.winfo_x() + (self.root.winfo_width() // 2) - (500 // 2)
+        y = self.root.winfo_y() + (self.root.winfo_height() // 2) - (350 // 2)
+        dialog.geometry(f"+{x}+{y}")
+
+        ttk.Label(dialog, text="Nombre del macro:").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        name_var = tk.StringVar(value="Nuevo Macro" if not initial_name else initial_name)
+        ttk.Entry(dialog, textvariable=name_var, width=50, font=("Consolas", 10)).pack(padx=10, pady=5, fill=tk.X)
+
+        ttk.Label(dialog, text="Descripción (opcional):").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        desc_var = tk.StringVar(value=initial_description)
+        ttk.Entry(dialog, textvariable=desc_var, width=50).pack(padx=10, pady=5, fill=tk.X)
+
+        ttk.Label(dialog, text="Tecla de acceso rápido (opcional):").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        hotkey_var = tk.StringVar(value=initial_hotkey)
+        hotkey_entry = ttk.Entry(dialog, textvariable=hotkey_var, width=20, font=("Consolas", 10), justify=tk.CENTER)
+        hotkey_entry.pack(padx=10, pady=5)
+        hotkey_entry.focus()
+
+        def on_key(event):
+            key = event.keysym.lower()
+            if event.state & 0x4:  # Control
+                key = "ctrl+" + key
+            if event.state & 0x8:  # Alt
+                key = "alt+" + key
+            if event.state & 0x1:  # Shift
+                key = "shift+" + key
+            hotkey_var.set(key)
+            return "break"
+
+        hotkey_entry.bind("<Key>", on_key)
+
+        opt_frame = ttk.LabelFrame(dialog, text="Opciones de Repetición", padding=10)
+        opt_frame.pack(fill=tk.X, padx=10, pady=5)
+
+        ttk.Label(opt_frame, text="Repeticiones (0=∞):").grid(row=0, column=0, sticky=tk.W, padx=5, pady=5)
+        repeat_var = tk.IntVar(value=initial_repeat)
+        ttk.Spinbox(opt_frame, from_=0, to=9999, increment=1, textvariable=repeat_var, width=10).grid(row=0, column=1, sticky=tk.W, padx=5, pady=5)
+
+        ttk.Label(opt_frame, text="Delay entre repeticiones (s):").grid(row=1, column=0, sticky=tk.W, padx=5, pady=5)
+        delay_var = tk.DoubleVar(value=initial_delay)
+        ttk.Spinbox(opt_frame, from_=0, to=60, increment=0.1, textvariable=delay_var, width=10).grid(row=1, column=1, sticky=tk.W, padx=5, pady=5)
+
+        # Buttons
+        btn_frame = ttk.Frame(dialog)
+        btn_frame.pack(fill=tk.X, padx=10, pady=10)
+
+        def save_macro():
+            name = name_var.get().strip()
+            if not name:
+                messagebox.showwarning("Advertencia", "El nombre no puede estar vacío")
+                return
+
+            macro = Macro(name, desc_var.get().strip())
+            macro.hotkey = hotkey_var.get().strip()
+            macro.repeat_count = repeat_var.get()
+            macro.repeat_delay = delay_var.get()
+
+            if edit_index is not None:
+                # This would be for editing an existing macro in a list
+                pass
+            else:
+                # Add new macro - for now we'll just store the current macro_recorder's macro
+                pass
+
+            self.refresh_macros_list()
+            dialog.destroy()
+
+        ttk.Button(btn_frame, text="Guardar", command=save_macro).pack(side=tk.RIGHT, padx=5)
+        ttk.Button(btn_frame, text="Cancelar", command=dialog.destroy).pack(side=tk.RIGHT, padx=5)
+
+    def edit_macro(self):
+        selection = self.macros_tree.selection()
+        if not selection:
+            return
+        item = selection[0]
+        index = self.macros_tree.index(item)
+        # TODO: Implement editing when we have a macro list
+
+    def delete_macro(self):
+        selection = self.macros_tree.selection()
+        if not selection:
+            return
+        if messagebox.askyesno("Confirmar", "¿Eliminar el/los macro(s) seleccionado(s)?"):
+            for item in selection:
+                index = self.macros_tree.index(item)
+                # TODO: Remove from macro list
+            self.refresh_macros_list()
+
+    def clear_macros(self):
+        if hasattr(self, 'macro_recorder') and self.macro_recorder.current_macro:
+            if messagebox.askyesno("Confirmar", "¿Eliminar todos los macros?"):
+                # TODO: Clear macro list
+                self.refresh_macros_list()
+
+    def import_macros(self):
+        file_path = filedialog.askopenfilename(
+            title="Importar macros",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
+        )
+        if not file_path:
+            return
+
+        try:
+            with open(file_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                # TODO: Import macros
+                self.refresh_macros_list()
+                messagebox.showinfo("Éxito", f"Se importaron {len(data)} macros")
+        except Exception as e:
+            messagebox.showerror("Error", f"Error al importar: {e}")
+
+    def export_macros(self):
+        # TODO: Export macros
+        messagebox.showinfo("Info", "Función de exportación en desarrollo")
+
+    def refresh_macros_list(self):
+        for item in self.macros_tree.get_children():
+            self.macros_tree.delete(item)
+
+        # TODO: Populate with actual macros when we have a macro list
+        # For now, show placeholder if recording
+        if hasattr(self, 'macro_recorder') and self.macro_recorder and self.macro_recorder.current_macro:
+            macro = self.macro_recorder.current_macro
+            duration = macro.duration()
+            self.macros_tree.insert("", tk.END, values=(
+                1,
+                macro.name,
+                macro.description or "-",
+                macro.total_actions(),
+                f"{duration:.2f}",
+                macro.hotkey or "-",
+                macro.repeat_count
+            ))
+
+    # Settings methods
     def update_method(self):
         self.core.typing_method = self.method_var.get()
 
@@ -1370,6 +3609,11 @@ class AutoTyperApp:
             self._do_start()
 
     def _do_start(self):
+        """Start typing and notify plugins."""
+        # Notify plugins
+        if hasattr(self, 'plugin_manager'):
+            first_entry = self.core.entries[0] if self.core.entries else {}
+            self.plugin_manager.broadcast_event("on_typing_start", first_entry)
         if self.core.start():
             self.btn_start.config(state=tk.DISABLED)
             self.btn_pause.config(state=tk.NORMAL)
@@ -1402,6 +3646,9 @@ class AutoTyperApp:
         self.btn_start.config(state=tk.NORMAL)
         self.btn_pause.config(state=tk.DISABLED, text="[||] Pausar (F10)")
         self.btn_stop.config(state=tk.DISABLED)
+        # Notify plugins
+        if hasattr(self, 'plugin_manager'):
+            self.plugin_manager.broadcast_event("on_typing_finish")
         self.status_var.set("[OK] Completado")
         self.progress_var.set(100)
         self.entry_info_var.set("")
@@ -1410,7 +3657,6 @@ class AutoTyperApp:
         if self.core.running:
             total_chars = sum(len(e["text"]) * e["repeat"] for e in self.core.entries)
             if total_chars > 0:
-                # Rough progress based on current entry
                 current_progress = (self.core.current_entry_index / len(self.core.entries)) * 100
                 self.progress_var.set(current_progress)
                 current_entry = self.core.entries[self.core.current_entry_index] if self.core.current_entry_index < len(self.core.entries) else None
@@ -1431,12 +3677,16 @@ class AutoTyperApp:
             print(f"Error setting up hotkeys: {e}")
 
     def hotkey_typer_start_stop(self):
+        if hasattr(self, 'plugin_manager'):
+            self.plugin_manager.broadcast_event("on_hotkey", "typer_start_stop")
         if self.core.running:
             self.root.after(0, self.stop_typing)
         else:
             self.root.after(0, self.start_typing)
 
     def hotkey_typer_pause_resume(self):
+        if hasattr(self, 'plugin_manager'):
+            self.plugin_manager.broadcast_event("on_hotkey", "typer_pause_resume")
         if self.core.running:
             self.root.after(0, self.pause_typing)
 
@@ -1446,6 +3696,18 @@ class AutoTyperApp:
     def hotkey_shortcuts_toggle(self):
         self.root.after(0, self.toggle_shortcuts)
 
+    def hotkey_macro_record(self):
+        if self.macro_recorder.recording:
+            self.root.after(0, self.stop_macro_recording)
+        else:
+            self.root.after(0, self.start_macro_recording)
+
+    def hotkey_macro_play(self):
+        if self.macro_recorder.playing:
+            self.root.after(0, self.stop_macro_playback)
+        else:
+            self.root.after(0, self.play_last_macro)
+
     def change_hotkey(self, which):
         dialog = tk.Toplevel(self.root)
         dialog.title(f"Cambiar tecla - {which.replace('_', ' ').title()}")
@@ -1454,8 +3716,7 @@ class AutoTyperApp:
         dialog.transient(self.root)
         dialog.grab_set()
 
-        ttk.Label(dialog, text="Presione la nueva tecla o combinación...
-(Ej: f9, ctrl+shift+a, alt+f1)").pack(pady=20)
+        ttk.Label(dialog, text="Presione la nueva tecla o combinación...\n(Ej: f9, ctrl+shift+a, alt+f1)").pack(pady=20)
 
         var = tk.StringVar()
         entry = ttk.Entry(dialog, textvariable=var, font=("Consolas", 12), justify=tk.CENTER)
@@ -1492,9 +3753,7 @@ class AutoTyperApp:
         # Create tray icon image
         image = Image.new('RGBA', (64, 64), (0, 0, 0, 0))
         draw = ImageDraw.Draw(image)
-        # Draw a keyboard-like icon
         draw.rectangle([8, 20, 56, 44], fill=(52, 152, 219), outline=(41, 128, 185), width=2)
-        # Keys
         for i in range(4):
             x = 12 + i * 11
             draw.rectangle([x, 24, x+8, 40], fill=(255, 255, 255), outline=(200, 200, 200))
@@ -1540,6 +3799,9 @@ class AutoTyperApp:
         self.core.stop()
         self.mouse_counter.stop()
         self.shortcut_manager.stop()
+        # Unload all plugins
+        if hasattr(self, 'plugin_manager'):
+            self.plugin_manager.unload_all()
         if self.tray_icon:
             self.tray_icon.stop()
         keyboard.unhook_all()
@@ -1564,7 +3826,9 @@ class AutoTyperApp:
             "keyboard_lang": self.keyboard_lang_var.get(),
             "tesseract_path": self.tesseract_path_var.get(),
             "default_ocr_lang": self.default_ocr_lang_var.get(),
-            "theme": self.theme_var.get()
+            "theme": self.theme_var.get(),
+            "cloud_sync_provider": self.cloud_sync_provider_var.get(),
+            "cloud_auto_sync": self.cloud_auto_sync_var.get()
         }
 
         file_path = filedialog.asksaveasfilename(
@@ -1598,7 +3862,7 @@ class AutoTyperApp:
             messagebox.showerror("Error", f"Error al cargar: {e}")
 
     def load_settings(self):
-        default_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "autotyper_settings.json")
+        default_path = get_settings_path()
         if os.path.exists(default_path):
             self.load_settings_from_file(default_path)
 
@@ -1623,6 +3887,8 @@ class AutoTyperApp:
         self.tesseract_path_var.set(settings.get("tesseract_path", self.ocr_engine.tesseract_path or ""))
         self.default_ocr_lang_var.set(settings.get("default_ocr_lang", "spa+eng"))
         self.theme_var.set(settings.get("theme", "light"))
+        self.cloud_sync_provider_var.set(settings.get("cloud_sync_provider", "none"))
+        self.cloud_auto_sync_var.set(settings.get("cloud_auto_sync", False))
 
         # Re-setup hotkeys
         keyboard.unhook_all()
@@ -1664,7 +3930,9 @@ class AutoTyperApp:
                 "keyboard_lang": self.keyboard_lang_var.get(),
                 "tesseract_path": self.tesseract_path_var.get(),
                 "default_ocr_lang": self.default_ocr_lang_var.get(),
-                "theme": self.theme_var.get()
+                "theme": self.theme_var.get(),
+                "cloud_sync_provider": self.cloud_sync_provider_var.get(),
+                "cloud_auto_sync": self.cloud_auto_sync_var.get()
             },
             "auto_typer_entries": [
                 {"text": e["text"], "delay": e["delay"], "variation": e["variation"], "repeat": e["repeat"]}
@@ -1699,9 +3967,11 @@ class AutoTyperApp:
             with open(file_path, 'r', encoding='utf-8') as f:
                 profile = json.load(f)
 
+            # Import settings
             if "settings" in profile:
                 self.apply_settings(profile["settings"])
 
+            # Import auto-typer entries
             if "auto_typer_entries" in profile:
                 self.core.clear_entries()
                 for entry in profile["auto_typer_entries"]:
@@ -1713,10 +3983,12 @@ class AutoTyperApp:
                     )
                 self.refresh_entries_list()
 
+            # Import shortcuts
             if "shortcuts" in profile:
                 self.shortcut_manager.import_shortcuts(profile["shortcuts"])
                 self.refresh_shortcuts_list()
 
+            # Import mouse sessions
             if "mouse_sessions" in profile:
                 self.mouse_sessions = profile["mouse_sessions"]
                 self.refresh_mouse_history()

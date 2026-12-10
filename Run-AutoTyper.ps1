@@ -57,9 +57,9 @@ if ($missing.Count -gt 0 -or $ForceInstall) {
 
 # Check for Tesseract OCR executable
 try {
-    $tesseractPath = "C:Program FilesTesseract-OCR	esseract.exe"
+    $tesseractPath = "C:\Program Files\Tesseract-OCR\tesseract.exe"
     if (-not (Test-Path $tesseractPath)) {
-        $tesseractPath = "C:Program Files (x86)Tesseract-OCR	esseract.exe"
+        $tesseractPath = "C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"
     }
     if (-not (Test-Path $tesseractPath)) {
         Write-Host "`n⚠ OCR requires Tesseract OCR installed separately:" -ForegroundColor Yellow

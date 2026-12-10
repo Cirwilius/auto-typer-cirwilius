@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Test script for Auto Typer by Cirwilius core functionality
-"
+"""
 
 from auto_typer import AutoTyperCore
 import time
