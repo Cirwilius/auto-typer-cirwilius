@@ -16,9 +16,9 @@ def build_portable():
     project_root = Path(__file__).parent.absolute()
     print(f"Building from: {project_root}")
     
-    # PyInstaller arguments
+    # PyInstaller arguments (invoke via current interpreter so it works even if Scripts/ is not on PATH)
     pyinstaller_args = [
-        "pyinstaller",
+        sys.executable, "-m", "PyInstaller",
         "--onefile",                    # Single executable
         "--windowed",                   # No console window (GUI app)
         "--name=AutoTyperByCirwilius",  # Executable name
@@ -105,7 +105,7 @@ pause
     (portable_dir / "Run_Portable.bat").write_text(bat_content, encoding='utf-8')
     
     # Create PowerShell launcher
-    ps1_content = """<# 
+    ps1_content = r"""<# 
 .SYNOPSIS
     Auto Typer by Cirwilius - Portable Launcher
 .DESCRIPTION
@@ -165,8 +165,8 @@ Read-Host "Press Enter to exit"
 if __name__ == "__main__":
     success = build_portable()
     if success:
-        print("\n✅ Portable build completed successfully!")
+        print("\n Portable build completed successfully!")
         sys.exit(0)
     else:
-        print("\n❌ Build failed!")
+        print("\n Build failed!")
         sys.exit(1)

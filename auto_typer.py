@@ -37,6 +37,11 @@ import datetime
 import re
 from pathlib import Path
 
+try:
+    import requests
+except ImportError:
+    requests = None  # requests no instalado: la sincronización en la nube no estará disponible
+
 # Optional imports for OCR
 try:
     import pytesseract
@@ -710,8 +715,8 @@ class CloudSyncManager:
         
         # Provider-specific settings
         self.provider_config = {
-            "google_drive": {"folder_id": "", "credentials_file": ""},
-            "onedrive": {"folder_path": ""},
+            "google_drive": {"client_id": "", "client_secret": "", "refresh_token": "", "folder_id": ""},
+            "onedrive": {"client_id": "", "client_secret": "", "refresh_token": "", "folder_path": "/Apps/AutoTyperByCirwilius"},
             "dropbox": {"access_token": "", "folder_path": "/AutoTyperByCirwilius"},
             "custom": {"url": "", "api_key": "", "headers": {}}
         }
@@ -725,13 +730,13 @@ class CloudSyncManager:
             return False
         config = self.provider_config.get(self.provider, {})
         if self.provider == "google_drive":
-            return bool(config.get("credentials_file") and config.get("folder_id"))
+            return bool(config.get("client_id") and config.get("client_secret") and config.get("refresh_token"))
         elif self.provider == "onedrive":
-            return bool(config.get("folder_path"))
+            return bool(config.get("client_id") and config.get("refresh_token"))
         elif self.provider == "dropbox":
-            return bool(config.get("access_token") and config.get("folder_path"))
+            return bool(config.get("access_token"))
         elif self.provider == "custom":
-            return bool(config.get("url") and config.get("api_key"))
+            return bool(config.get("url"))
         return False
 
     def start_auto_sync(self):
@@ -865,41 +870,328 @@ class CloudSyncManager:
                         self.app.mouse_sessions = profile.get("mouse_sessions", [])
                         self.app.refresh_mouse_history()
                     if "macros" in profile:
-                        # TODO: Import macros
-                        pass
+                        try:
+                            self.app.macro_list = [Macro.from_dict(m) for m in profile.get("macros", []) if isinstance(m, dict)]
+                            self.app.refresh_macros_list()
+                            self.app.save_macros_to_disk()
+                        except Exception as e:
+                            print(f"Error importing macros from sync: {e}")
                     return True
             return False
         except Exception as e:
             print(f"Download error: {e}")
         return False
 
-    # Provider-specific implementations (stubs for now)
+    # ---- Google Drive (REST API v3, OAuth refresh token) ----
+    GOOGLE_FILE_NAME = "autotyper_profile.json"
+
+    def _google_access_token(self):
+        cfg = self.provider_config["google_drive"]
+        try:
+            resp = requests.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "client_id": cfg.get("client_id", ""),
+                    "client_secret": cfg.get("client_secret", ""),
+                    "refresh_token": cfg.get("refresh_token", ""),
+                    "grant_type": "refresh_token",
+                },
+                timeout=30,
+            )
+            if resp.status_code != 200:
+                print(f"Google token error {resp.status_code}: {resp.text[:200]}")
+                return None
+            return resp.json().get("access_token")
+        except Exception as e:
+            print(f"Google token error: {e}")
+            return None
+
+    def _google_find_file(self, access_token):
+        """Return the Drive file id of the synced profile, or None."""
+        cfg = self.provider_config["google_drive"]
+        query = f"name = '{self.GOOGLE_FILE_NAME}' and trashed = false"
+        folder_id = (cfg.get("folder_id") or "").strip()
+        if folder_id:
+            query += f" and '{folder_id}' in parents"
+        try:
+            resp = requests.get(
+                "https://www.googleapis.com/drive/v3/files",
+                headers={"Authorization": f"Bearer {access_token}"},
+                params={"q": query, "fields": "files(id,name,modifiedTime)", "pageSize": 1},
+                timeout=30,
+            )
+            if resp.status_code != 200:
+                print(f"Google find error {resp.status_code}: {resp.text[:200]}")
+                return None
+            files = resp.json().get("files", [])
+            return files[0]["id"] if files else None
+        except Exception as e:
+            print(f"Google find error: {e}")
+            return None
+
     def _upload_google_drive(self, data):
-        """Upload to Google Drive - requires google-api-python-client"""
-        # TODO: Implement with google-api-python-client
-        # Requires: pip install google-api-python-client google-auth-httplib2 google-auth-oauthlib
-        return False
+        token = self._google_access_token()
+        if not token:
+            return False
+        try:
+            headers = {"Authorization": f"Bearer {token}"}
+            file_id = self._google_find_file(token)
+            if file_id:
+                resp = requests.patch(
+                    f"https://www.googleapis.com/upload/drive/v3/files/{file_id}?uploadType=media",
+                    data=data.encode("utf-8"),
+                    headers={**headers, "Content-Type": "application/json"},
+                    timeout=60,
+                )
+                if resp.status_code != 200:
+                    print(f"Google upload error {resp.status_code}: {resp.text[:300]}")
+                    return False
+                return True
+            # Create new file (multipart upload)
+            folder_id = (self.provider_config["google_drive"].get("folder_id") or "").strip()
+            metadata = {"name": self.GOOGLE_FILE_NAME}
+            if folder_id:
+                metadata["parents"] = [folder_id]
+            boundary = "----AutoTyperBoundary%d" % int(time.time() * 1000)
+            body = (
+                f"--{boundary}\r\n"
+                "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+                f"{json.dumps(metadata)}\r\n"
+                f"--{boundary}\r\n"
+                "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+                f"{data}\r\n"
+                f"--{boundary}--\r\n"
+            ).encode("utf-8")
+            resp = requests.post(
+                "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart",
+                data=body,
+                headers={**headers, "Content-Type": f"multipart/related; boundary={boundary}"},
+                timeout=60,
+            )
+            if resp.status_code != 200:
+                print(f"Google create error {resp.status_code}: {resp.text[:300]}")
+                return False
+            return True
+        except Exception as e:
+            print(f"Google upload error: {e}")
+            return False
 
     def _download_google_drive(self):
-        """Download from Google Drive"""
-        return None
+        token = self._google_access_token()
+        if not token:
+            return None
+        try:
+            file_id = self._google_find_file(token)
+            if not file_id:
+                return None  # Nothing uploaded yet
+            resp = requests.get(
+                f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=60,
+            )
+            if resp.status_code == 200:
+                return resp.text
+            print(f"Google download error {resp.status_code}: {resp.text[:200]}")
+            return None
+        except Exception as e:
+            print(f"Google download error: {e}")
+            return None
+
+    # ---- OneDrive (Microsoft Graph API, OAuth refresh token) ----
+    ONEDRIVE_FILE_NAME = "autotyper_profile.json"
+
+    def _onedrive_access_token(self):
+        cfg = self.provider_config["onedrive"]
+        try:
+            data = {
+                "client_id": cfg.get("client_id", ""),
+                "refresh_token": cfg.get("refresh_token", ""),
+                "grant_type": "refresh_token",
+                "scope": "offline_access Files.ReadWrite",
+            }
+            if cfg.get("client_secret"):
+                data["client_secret"] = cfg["client_secret"]
+            resp = requests.post(
+                "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+                data=data,
+                timeout=30,
+            )
+            if resp.status_code != 200:
+                print(f"OneDrive token error {resp.status_code}: {resp.text[:200]}")
+                return None
+            return resp.json().get("access_token")
+        except Exception as e:
+            print(f"OneDrive token error: {e}")
+            return None
+
+    def _onedrive_item_path(self):
+        folder = (self.provider_config["onedrive"].get("folder_path") or "/Apps/AutoTyperByCirwilius").strip().strip("/")
+        return f"/{folder}/{self.ONEDRIVE_FILE_NAME}" if folder else f"/{self.ONEDRIVE_FILE_NAME}"
 
     def _upload_onedrive(self, data):
-        """Upload to OneDrive - requires Microsoft Graph API"""
-        # TODO: Implement with msgraph-sdk
-        return False
+        token = self._onedrive_access_token()
+        if not token:
+            return False
+        try:
+            path = self._onedrive_item_path()
+            resp = requests.put(
+                f"https://graph.microsoft.com/v1.0/me/drive/root:{path}:/content",
+                data=data.encode("utf-8"),
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                timeout=60,
+            )
+            if resp.status_code in (200, 201):
+                return True
+            print(f"OneDrive upload error {resp.status_code}: {resp.text[:300]}")
+            return False
+        except Exception as e:
+            print(f"OneDrive upload error: {e}")
+            return False
 
     def _download_onedrive(self):
-        return None
+        token = self._onedrive_access_token()
+        if not token:
+            return None
+        try:
+            path = self._onedrive_item_path()
+            resp = requests.get(
+                f"https://graph.microsoft.com/v1.0/me/drive/root:{path}:/content",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=60,
+            )
+            if resp.status_code == 200:
+                return resp.text
+            if resp.status_code == 404:
+                return None  # Nothing uploaded yet
+            print(f"OneDrive download error {resp.status_code}: {resp.text[:200]}")
+            return None
+        except Exception as e:
+            print(f"OneDrive download error: {e}")
+            return None
+
+    # ---- Dropbox (HTTP API v2, access token) ----
+    DROPBOX_FILE_NAME = "autotyper_profile.json"
+
+    def _dropbox_file_path(self):
+        folder = (self.provider_config["dropbox"].get("folder_path") or "/AutoTyperByCirwilius").strip()
+        if not folder.startswith("/"):
+            folder = "/" + folder
+        folder = folder.rstrip("/")
+        return f"{folder}/{self.DROPBOX_FILE_NAME}"
 
     def _upload_dropbox(self, data):
-        """Upload to Dropbox - requires dropbox SDK"""
-        # TODO: Implement with dropbox SDK
-        # Requires: pip install dropbox
-        return False
+        token = self.provider_config["dropbox"].get("access_token", "")
+        if not token:
+            return False
+        try:
+            arg = json.dumps({
+                "path": self._dropbox_file_path(),
+                "mode": "overwrite",
+                "autorename": False,
+                "mute": True,
+            })
+            resp = requests.post(
+                "https://content.dropboxapi.com/2/files/upload",
+                data=data.encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Dropbox-API-Arg": arg,
+                    "Content-Type": "application/octet-stream",
+                },
+                timeout=60,
+            )
+            if resp.status_code != 200:
+                print(f"Dropbox upload error {resp.status_code}: {resp.text[:300]}")
+                return False
+            return True
+        except Exception as e:
+            print(f"Dropbox upload error: {e}")
+            return False
 
     def _download_dropbox(self):
-        return None
+        token = self.provider_config["dropbox"].get("access_token", "")
+        if not token:
+            return None
+        try:
+            arg = json.dumps({"path": self._dropbox_file_path()})
+            resp = requests.post(
+                "https://content.dropboxapi.com/2/files/download",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Dropbox-API-Arg": arg,
+                },
+                timeout=60,
+            )
+            if resp.status_code == 200:
+                return resp.text
+            if resp.status_code == 409:
+                return None  # File not found (path/not_found)
+            print(f"Dropbox download error {resp.status_code}: {resp.text[:300]}")
+            return None
+        except Exception as e:
+            print(f"Dropbox download error: {e}")
+            return None
+
+    def test_connection(self):
+        """Check the configured provider credentials. Returns (ok: bool, message: str)."""
+        try:
+            if self.provider == "custom":
+                cfg = self.provider_config["custom"]
+                url = (cfg.get("url") or "").strip()
+                if not url:
+                    return False, "Configura la URL del endpoint primero."
+                headers = dict(cfg.get("headers", {}))
+                if cfg.get("api_key"):
+                    headers["Authorization"] = f"Bearer {cfg['api_key']}"
+                resp = requests.get(url, headers=headers, timeout=15)
+                if resp.status_code < 400:
+                    return True, f"El servidor respondio HTTP {resp.status_code}."
+                return False, f"El servidor respondio HTTP {resp.status_code}."
+            elif self.provider == "dropbox":
+                token = self.provider_config["dropbox"].get("access_token", "")
+                if not token:
+                    return False, "Falta el token de acceso de Dropbox."
+                resp = requests.post(
+                    "https://api.dropboxapi.com/2/users/get_current_account",
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                    data="{}",
+                    timeout=30,
+                )
+                if resp.status_code == 200:
+                    info = resp.json()
+                    name = (info.get("name") or {}).get("display_name") or info.get("email") or "cuenta"
+                    return True, f"Conectado a Dropbox como {name}."
+                return False, f"Dropbox respondio HTTP {resp.status_code}: {resp.text[:200]}"
+            elif self.provider == "google_drive":
+                token = self._google_access_token()
+                if not token:
+                    return False, "No se pudo obtener el access token. Revisa client_id, client_secret y refresh_token."
+                resp = requests.get(
+                    "https://www.googleapis.com/drive/v3/about",
+                    params={"fields": "user(displayName,emailAddress)"},
+                    headers={"Authorization": f"Bearer {token}"},
+                    timeout=30,
+                )
+                if resp.status_code == 200:
+                    user = resp.json().get("user", {})
+                    who = user.get("emailAddress") or user.get("displayName") or "usuario"
+                    return True, f"Conectado a Google Drive como {who}."
+                return False, f"Google Drive respondio HTTP {resp.status_code}: {resp.text[:200]}"
+            elif self.provider == "onedrive":
+                token = self._onedrive_access_token()
+                if not token:
+                    return False, "No se pudo obtener el access token. Revisa client_id, client_secret y refresh_token."
+                resp = requests.get(
+                    "https://graph.microsoft.com/v1.0/me/drive",
+                    headers={"Authorization": f"Bearer {token}"},
+                    timeout=30,
+                )
+                if resp.status_code == 200:
+                    return True, "Conectado a OneDrive."
+                return False, f"OneDrive respondio HTTP {resp.status_code}: {resp.text[:200]}"
+            return False, "Proveedor no configurado."
+        except Exception as e:
+            return False, f"Error de conexion: {e}"
 
     def _upload_custom(self, data):
         """Upload to custom HTTP endpoint"""
@@ -973,7 +1265,7 @@ class CloudSyncManager:
             ],
             "shortcuts": self.app.shortcut_manager.export_shortcuts(),
             "mouse_sessions": self.app.mouse_sessions,
-            "macros": []  # TODO: Add macro serialization
+            "macros": [m.to_dict() for m in self.app.macro_list]
         }
 
 
@@ -2275,6 +2567,19 @@ class ExamplePlugin(Plugin):
             else:
                 self.cloud_sync_status_var.set("Desactivado")
 
+    def test_cloud_connection(self):
+        """Test the configured cloud provider credentials."""
+        provider = self.cloud_sync_provider_var.get()
+        if provider == "none":
+            messagebox.showinfo("Sincronización", "Selecciona un proveedor primero.")
+            return
+        self.cloud_sync.provider = provider
+        ok, message = self.cloud_sync.test_connection()
+        if ok:
+            messagebox.showinfo("Conexión correcta", message)
+        else:
+            messagebox.showerror("Error de conexión", message)
+
     def configure_cloud_provider(self):
         """Open configuration dialog for the selected cloud provider."""
         provider = self.cloud_sync_provider_var.get()
@@ -2304,67 +2609,97 @@ class ExamplePlugin(Plugin):
         elif provider == "custom":
             self._create_custom_config(dialog)
         
-        ttk.Button(dialog, text="Cerrar", command=dialog.destroy).pack(pady=20)
+        ttk.Label(dialog, text="Aviso: el perfil sincronizado puede incluir textos guardados, atajos y ajustes.\n"
+                  "Solo se envia a tu propio proveedor o servidor.",
+                  font=("Segoe UI", 8), foreground="#a06000", justify="center").pack(pady=(5, 0))
+        ttk.Button(dialog, text="[T] Probar conexión", command=self.test_cloud_connection).pack(pady=(5, 0))
+        ttk.Button(dialog, text="Cerrar", command=dialog.destroy).pack(pady=10)
 
     def _create_google_drive_config(self, dialog):
         """Create Google Drive configuration UI"""
         ttk.Label(dialog, text="Configuración de Google Drive", font=("Segoe UI", 12, "bold")).pack(pady=10)
-        ttk.Label(dialog, text="Requiere: google-api-python-client, google-auth-httplib2, google-auth-oauthlib", 
-                 font=("Segoe UI", 8), foreground="gray").pack()
-        ttk.Label(dialog, text="pip install google-api-python-client google-auth-httplib2 google-auth-oauthlib").pack()
-        
-        ttk.Label(dialog, text="Archivo de credenciales (JSON):").pack(anchor=tk.W, padx=10, pady=(20, 0))
-        cred_var = tk.StringVar(value=self.cloud_sync.provider_config["google_drive"].get("credentials_file", ""))
-        ttk.Entry(dialog, textvariable=cred_var, width=60).pack(padx=10, pady=5, fill=tk.X)
-        ttk.Button(dialog, text="Examinar...", command=lambda: cred_var.set(filedialog.askopenfilename(filetypes=[("JSON", "*.json")]))).pack(pady=5)
-        
-        ttk.Label(dialog, text="ID de carpeta de Drive:").pack(anchor=tk.W, padx=10, pady=(20, 0))
+        ttk.Label(dialog, text="Requiere un cliente OAuth de Google Cloud (tipo 'App de escritorio')\ncon la Google Drive API habilitada.",
+                  font=("Segoe UI", 8), foreground="gray", justify="center").pack()
+
+        ttk.Label(dialog, text="Client ID:").pack(anchor=tk.W, padx=10, pady=(15, 0))
+        client_id_var = tk.StringVar(value=self.cloud_sync.provider_config["google_drive"].get("client_id", ""))
+        ttk.Entry(dialog, textvariable=client_id_var, width=60).pack(padx=10, pady=2, fill=tk.X)
+
+        ttk.Label(dialog, text="Client Secret:").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        secret_var = tk.StringVar(value=self.cloud_sync.provider_config["google_drive"].get("client_secret", ""))
+        ttk.Entry(dialog, textvariable=secret_var, width=60, show="*").pack(padx=10, pady=2, fill=tk.X)
+
+        ttk.Label(dialog, text="Refresh Token:").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        refresh_var = tk.StringVar(value=self.cloud_sync.provider_config["google_drive"].get("refresh_token", ""))
+        ttk.Entry(dialog, textvariable=refresh_var, width=60, show="*").pack(padx=10, pady=2, fill=tk.X)
+
+        ttk.Label(dialog, text="ID de carpeta de Drive (opcional):").pack(anchor=tk.W, padx=10, pady=(10, 0))
         folder_var = tk.StringVar(value=self.cloud_sync.provider_config["google_drive"].get("folder_id", ""))
-        ttk.Entry(dialog, textvariable=folder_var, width=60).pack(padx=10, pady=5, fill=tk.X)
-        
+        ttk.Entry(dialog, textvariable=folder_var, width=60).pack(padx=10, pady=2, fill=tk.X)
+
         def save():
-            self.cloud_sync.provider_config["google_drive"]["credentials_file"] = cred_var.get()
-            self.cloud_sync.provider_config["google_drive"]["folder_id"] = folder_var.get()
+            cfg = self.cloud_sync.provider_config["google_drive"]
+            cfg["client_id"] = client_id_var.get().strip()
+            cfg["client_secret"] = secret_var.get().strip()
+            cfg["refresh_token"] = refresh_var.get().strip()
+            cfg["folder_id"] = folder_var.get().strip()
             messagebox.showinfo("Guardado", "Configuración de Google Drive guardada")
-        
-        ttk.Button(dialog, text="Guardar", command=save).pack(pady=20)
+
+        ttk.Button(dialog, text="Guardar", command=save).pack(pady=15)
 
     def _create_onedrive_config(self, dialog):
         """Create OneDrive configuration UI"""
         ttk.Label(dialog, text="Configuración de OneDrive", font=("Segoe UI", 12, "bold")).pack(pady=10)
-        ttk.Label(dialog, text="Requiere: msgraph-sdk", font=("Segoe UI", 8), foreground="gray").pack()
-        ttk.Label(dialog, text="pip install msgraph-sdk").pack()
-        
-        ttk.Label(dialog, text="Ruta de carpeta en OneDrive:").pack(anchor=tk.W, padx=10, pady=(20, 0))
-        folder_var = tk.StringVar(value=self.cloud_sync.provider_config["onedrive"].get("folder_path", "/AutoTyperByCirwilius"))
-        ttk.Entry(dialog, textvariable=folder_var, width=60).pack(padx=10, pady=5, fill=tk.X)
-        
+        ttk.Label(dialog, text="Requiere un registro de aplicación en Microsoft Entra (Azure AD)\ncon permiso delegado Files.ReadWrite.",
+                  font=("Segoe UI", 8), foreground="gray", justify="center").pack()
+
+        ttk.Label(dialog, text="Client ID (Application ID):").pack(anchor=tk.W, padx=10, pady=(15, 0))
+        client_id_var = tk.StringVar(value=self.cloud_sync.provider_config["onedrive"].get("client_id", ""))
+        ttk.Entry(dialog, textvariable=client_id_var, width=60).pack(padx=10, pady=2, fill=tk.X)
+
+        ttk.Label(dialog, text="Client Secret (opcional para clientes públicos):").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        secret_var = tk.StringVar(value=self.cloud_sync.provider_config["onedrive"].get("client_secret", ""))
+        ttk.Entry(dialog, textvariable=secret_var, width=60, show="*").pack(padx=10, pady=2, fill=tk.X)
+
+        ttk.Label(dialog, text="Refresh Token:").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        refresh_var = tk.StringVar(value=self.cloud_sync.provider_config["onedrive"].get("refresh_token", ""))
+        ttk.Entry(dialog, textvariable=refresh_var, width=60, show="*").pack(padx=10, pady=2, fill=tk.X)
+
+        ttk.Label(dialog, text="Ruta de carpeta en OneDrive:").pack(anchor=tk.W, padx=10, pady=(10, 0))
+        folder_var = tk.StringVar(value=self.cloud_sync.provider_config["onedrive"].get("folder_path", "/Apps/AutoTyperByCirwilius"))
+        ttk.Entry(dialog, textvariable=folder_var, width=60).pack(padx=10, pady=2, fill=tk.X)
+
         def save():
-            self.cloud_sync.provider_config["onedrive"]["folder_path"] = folder_var.get()
+            cfg = self.cloud_sync.provider_config["onedrive"]
+            cfg["client_id"] = client_id_var.get().strip()
+            cfg["client_secret"] = secret_var.get().strip()
+            cfg["refresh_token"] = refresh_var.get().strip()
+            cfg["folder_path"] = folder_var.get().strip() or "/Apps/AutoTyperByCirwilius"
             messagebox.showinfo("Guardado", "Configuración de OneDrive guardada")
-        
-        ttk.Button(dialog, text="Guardar", command=save).pack(pady=20)
+
+        ttk.Button(dialog, text="Guardar", command=save).pack(pady=15)
 
     def _create_dropbox_config(self, dialog):
         """Create Dropbox configuration UI"""
         ttk.Label(dialog, text="Configuración de Dropbox", font=("Segoe UI", 12, "bold")).pack(pady=10)
-        ttk.Label(dialog, text="Requiere: dropbox SDK", font=("Segoe UI", 8), foreground="gray").pack()
-        ttk.Label(dialog, text="pip install dropbox").pack()
-        
-        ttk.Label(dialog, text="Token de acceso:").pack(anchor=tk.W, padx=10, pady=(20, 0))
+        ttk.Label(dialog, text="Crea una app en dropbox.com/developers con permisos\nfiles.content.write y files.content.read y genera un access token.",
+                  font=("Segoe UI", 8), foreground="gray", justify="center").pack()
+
+        ttk.Label(dialog, text="Token de acceso:").pack(anchor=tk.W, padx=10, pady=(15, 0))
         token_var = tk.StringVar(value=self.cloud_sync.provider_config["dropbox"].get("access_token", ""))
-        ttk.Entry(dialog, textvariable=token_var, width=60, show="*").pack(padx=10, pady=5, fill=tk.X)
-        
-        ttk.Label(dialog, text="Ruta de carpeta:").pack(anchor=tk.W, padx=10, pady=(20, 0))
+        ttk.Entry(dialog, textvariable=token_var, width=60, show="*").pack(padx=10, pady=2, fill=tk.X)
+
+        ttk.Label(dialog, text="Ruta de carpeta:").pack(anchor=tk.W, padx=10, pady=(10, 0))
         folder_var = tk.StringVar(value=self.cloud_sync.provider_config["dropbox"].get("folder_path", "/AutoTyperByCirwilius"))
-        ttk.Entry(dialog, textvariable=folder_var, width=60).pack(padx=10, pady=5, fill=tk.X)
-        
+        ttk.Entry(dialog, textvariable=folder_var, width=60).pack(padx=10, pady=2, fill=tk.X)
+
         def save():
-            self.cloud_sync.provider_config["dropbox"]["access_token"] = token_var.get()
-            self.cloud_sync.provider_config["dropbox"]["folder_path"] = folder_var.get()
+            cfg = self.cloud_sync.provider_config["dropbox"]
+            cfg["access_token"] = token_var.get().strip()
+            cfg["folder_path"] = folder_var.get().strip() or "/AutoTyperByCirwilius"
             messagebox.showinfo("Guardado", "Configuración de Dropbox guardada")
-        
-        ttk.Button(dialog, text="Guardar", command=save).pack(pady=20)
+
+        ttk.Button(dialog, text="Guardar", command=save).pack(pady=15)
 
     def _create_custom_config(self, dialog):
         """Create custom HTTP endpoint configuration UI"""
@@ -2421,82 +2756,6 @@ class ExamplePlugin(Plugin):
                 self.cloud_sync_status_var.set("Sin cambios o error")
         
         threading.Thread(target=do_sync, daemon=True).start()
-
-    def on_sync_status(self, status, message):
-        """Callback for sync status updates."""
-        self.root.after(0, lambda: self.cloud_sync_status_var.set(message))
-        if "error" in status or "failed" in message.lower():
-            self.root.after(0, lambda: messagebox.showerror("Error de Sincronización", message))
-        elif "success" in status or "completed" in message.lower():
-            self.root.after(0, lambda: self.cloud_sync_status_var.set("Sincronizado correctamente"))
-
-    def sync_now(self):
-        """Manually trigger a sync operation."""
-        if not self.cloud_sync.enabled:
-            messagebox.showwarning("Advertencia", "La sincronización en la nube está desactivada")
-            return
-        if not self.cloud_sync.is_configured():
-            messagebox.showwarning("Advertencia", "Configure un proveedor de nube primero")
-            return
-        
-        def do_sync():
-            self.cloud_sync_status_var.set("Sincronizando...")
-            success = self.cloud_sync.perform_sync()
-            if success:
-                self.cloud_sync_status_var.set("Sincronización completada")
-            else:
-                self.cloud_sync_status_var.set("Sin cambios o error")
-        
-        threading.Thread(target=do_sync, daemon=True).start()
-
-    def on_sync_status(self, status, message):
-        """Callback for sync status updates."""
-        self.root.after(0, lambda: self.cloud_sync_status_var.set(message))
-        if "error" in status or "failed" in message.lower():
-            self.root.after(0, lambda: messagebox.showerror("Error de Sincronización", message))
-        elif "success" in status or "completed" in message.lower():
-            self.root.after(0, lambda: self.cloud_sync_status_var.set("Sincronizado correctamente"))
-
-    def sync_now(self):
-        """Manually trigger a sync operation."""
-        if not self.cloud_sync.enabled:
-            messagebox.showwarning("Advertencia", "La sincronización en la nube está desactivada")
-            return
-        if not self.cloud_sync.is_configured():
-            messagebox.showwarning("Advertencia", "Configure un proveedor de nube primero")
-            return
-        
-        def do_sync():
-            self.cloud_sync_status_var.set("Sincronizando...")
-            success = self.cloud_sync.perform_sync()
-            if success:
-                self.cloud_sync_status_var.set("Sincronización completada")
-            else:
-                self.cloud_sync_status_var.set("Sin cambios o error")
-        
-        threading.Thread(target=do_sync, daemon=True).start()
-        """Update all scrolledtext widgets with theme colors."""
-        # Find all scrolledtext widgets and update them
-        def update_widget(widget):
-            if isinstance(widget, scrolledtext.ScrolledText) or isinstance(widget, tk.Text):
-                try:
-                    widget.configure(
-                        bg=theme["text_bg"],
-                        fg=theme["text_fg"],
-                        insertbackground=theme["fg"],  # cursor color
-                        selectbackground=theme["select_bg"],
-                        selectforeground=theme["select_fg"]
-                    )
-                except:
-                    pass
-            # Recurse into children
-            try:
-                for child in widget.winfo_children():
-                    update_widget(child)
-            except:
-                pass
-        
-        update_widget(self.root)
 
     def _update_text_widgets(self, theme):
         """Update all scrolledtext widgets with theme colors."""
@@ -4153,7 +4412,8 @@ class ExamplePlugin(Plugin):
                 for e in self.core.entries
             ],
             "shortcuts": self.shortcut_manager.export_shortcuts(),
-            "mouse_sessions": self.mouse_sessions
+            "mouse_sessions": self.mouse_sessions,
+            "macros": [m.to_dict() for m in self.macro_list]
         }
 
         file_path = filedialog.asksaveasfilename(
@@ -4206,6 +4466,12 @@ class ExamplePlugin(Plugin):
             if "mouse_sessions" in profile:
                 self.mouse_sessions = profile["mouse_sessions"]
                 self.refresh_mouse_history()
+
+            # Import macros
+            if "macros" in profile:
+                self.macro_list = [Macro.from_dict(m) for m in profile["macros"] if isinstance(m, dict)]
+                self.refresh_macros_list()
+                self.save_macros_to_disk()
 
             messagebox.showinfo("Éxito", "Perfil completo importado correctamente")
         except Exception as e:
